@@ -156,6 +156,11 @@ and `as` are gone, and PHP's tests are the only ones.*
 is narrowed in its bound and stays the parameter, `T of int` or `T&Row`; the table's intersect and
 subtract are then those of the bound, and the cases where the parameter is lost are listed there.*
 
+*2026-11-27 (§9): an `-if-true` or `-if-false` tag also holds negated in the branch it does not
+name, the exact `=T` form excepted; `$x::class === Foo::class`, and `get_class($x)` compared so,
+is a predicate that makes `$x` a `Foo` where it holds and takes nothing away where it does not;
+and no test narrows the result of a call whose side effects are certain.*
+
 ### 3.5 Flow analysis
 
 Abstract interpretation over the AST with an environment `var → type` plus "definitely assigned"
@@ -503,6 +508,50 @@ turned it into a test.
   that a docblock or Phaenon's syntax alone narrows, and a native type the erased
   declaration admits though its type argument does not (`get(): string` under `Box<int>`,
   whose compiled `get(): mixed` it fits).
+  **Nor a finding about a line that throws whenever it runs** (2026-11-27; decided, and not
+  built: §10). PHP compiles and loads such a file, so neither reason above holds. The reason
+  is the checker's own: Phaenon is stricter than PHP by design, and a comment accepts what
+  code does, which here is nothing but the throw, and a `throw` says that without a
+  finding. That PHP runs the file up to the line is no reason to write it. The mark is made
+  case by case, where all three hold:
+  - *The line throws on every run that reaches it*, an `Error` of PHP's. A notice or a
+    warning after which the code goes on is no throw.
+  - *That is certain from the syntax and the declarations alone*, never from a type the
+    checker inferred or a docblock states, which may be wrong where the code is right.
+  - *The declaration is PHP's or the project's own.* A vendor package's is that of the
+    version installed, and a library that supports two versions of a dependency rightly
+    writes a call that only the other one runs.
+
+  The first members, each as php answers it:
+  - a constant that refers to itself, directly or through others (`P2016`);
+  - a named argument that overwrites the argument before it, and a name no parameter has
+    where the callee takes no variadic arguments (`P2010`);
+  - a by-reference argument PHP refuses: a literal, a constant, an operator's result, an
+    assignment, a cast, a `match`, a `clone` (`P2112`);
+  - a piped value passed by reference (`P2114`).
+
+  Not marked, and a comment's to accept as before: a call's result or a `new` passed by
+  reference (`P2112` too), which PHP passes with a notice, as in `end(explode('.', $name))`;
+  and each of the above where the callee is declared in a vendor package.
+
+  Most findings about types say that a line throws when it runs, a `TypeError` under
+  `strict_types`, and they stay silenceable: they rest on types, and a test that hands a
+  wrong value to see it refused is valid code. So this is a list kept by judgment, and a
+  member is added with the reason why no valid program writes it. Too few arguments to a
+  function the checker knows is such a candidate, not taken yet.
+
+  **The mark is an extra check** (below, *Extra checks are a kind of finding*). The finding
+  is a parity finding and is reported in both modes. With `"extra-checks": false` a comment
+  silences it as it silences PHPStan's finding of the same line. That is also the way out
+  should the checker be wrong about a line: a false finding that nothing silences would
+  stop a build with nothing to do about it. For the same reason a mark waits for the
+  finding under it to be right: `$xs |> array_multisort(...)` was reported as `P2114` when
+  this was decided, though PHP runs it.
+
+  Every mark of the checker corpus is held to php by running the line, which must throw the
+  `Error` the message names, as `TestRefusedByPHP` holds the others to php by loading the
+  file. A native comment that names the code of such a finding on its line is `P4015`, in
+  a third wording.
 - **The overlay patches, it does not redeclare.** An overlay class merges into the stub or
   vendor class of the same name: its docblocks and the methods it lists win, the rest stays.
   That is how `ReflectionClass<T>` and PHPUnit's narrowing assertions are described.
@@ -531,11 +580,223 @@ turned it into a test.
   `treatPhpDocTypesAsCertain: false`, Tequila's setting everywhere; the parity harness runs
   PHPStan with it. The type flow still uses the refined type: a ternary whose condition the
   refined types decide takes one branch, as in PHPStan.
+  *Since 2026-11-27* that last sentence holds for a type test alone,
+  `$x instanceof Foo ? 1 : 2` under `@param Foo $x`. A ternary on a test of truthiness has the
+  types of both branches, as one on a comparison had, since the branch the refined type would
+  rule out stays reachable (below); PHPStan's type is the one branch there.
+  - *What PHP guarantees a call of its own function returns* (2026-11-27; `P2305`, `P2402`) is
+    its declared type, unerased, and the range PHPStan's function map gives it. The checker
+    took the type it inferred for such a call as certain whenever the function's declared and
+    documented return types agreed, which made certain every result its own reading sharpens
+    from the arguments: `max()` and `min()`, `abs()` of an int, a folded `intdiv()`. So
+    `$n = max(1, $m); if ($n <= 0)` was "always false", and the body after it unreachable,
+    though PHP declares `max()` to return `mixed` and PHPStan decides a comparison by the
+    native types alone. A declared `true` or `false` stays one: `usort(…) === false`,
+    `file_put_contents(…) === true` and `fgets(…) === true` are reported always false, as
+    PHPStan reports them. PHPStan's function map is native to it, and where the overlay
+    documents the declared `int` as a range or the declared `string` as a `class-string`, the
+    map's, that is guaranteed too: `count()` and `strlen()` are `int<0, max>`, and
+    `count($xs) < 0` is reported always false where it passed before; `abs()` is documented
+    `int<0, max>|float` and `get_class()` a `class-string` in the overlay, as the map has
+    them. Other refinements of the overlay, a list, `bytes`, a condition on the arguments,
+    stay the checker's reading, and a function's `@return` range stays a docblock's, which
+    decides nothing. A first-class callable or a partial application of the function is the
+    `Closure` it is. Still more lenient than PHPStan: the map's ranges and refinements that
+    the overlay does not document decide nothing, as before, those of `mb_strlen()`, `ord()`,
+    `time()`, `strpos()` and the like, and `strtoupper()`'s `uppercase-string`. The corpus
+    file is `comparison-of-inferred-range.phn`.
+  - *A test of truthiness asks for the type PHP guarantees* (2026-11-27; `P2402`), as a
+    comparison did. Under `@param int<1, max> $a` over `int $a`, `$a ? 1 : 2` and `if ($a)`
+    were "always true", and so was `if ($xs)` under a documented non-empty list or shape;
+    PHPStan decides the test by the native type, which leaves both open, since a PHP caller
+    may pass 0 or `[]`. The rule holds wherever the test stands, an `if`, a ternary, `!`, an
+    operand of `&&` or `||`, `?:`, a loop's condition, and of a parameter, a property or a
+    method's result. An object, a literal array, a value assigned from a literal and an int
+    a native comparison narrowed decide it as before. The last condition of an `if`/`elseif`
+    chain, an `elseif` with no `else` or one that only throws, is not reported always true,
+    as PHPStan does not report it; the code after the chain is still unreachable where the
+    chain always returns. A ternary, a short ternary or a `match` a branch of which is a
+    value a docblock refines, and an array literal that spreads one, have a PHP type of
+    their own, their branches' or an array. They were certain to the checker, so that
+    `$ys = $c ? $xs : $xs; if ($ys)` and `[...$xs]` of a documented non-empty list were
+    "always true", which PHPStan, whose native type of them is an array, passes.
+  - *A test narrows the type PHP guarantees* (2026-11-27), as PHPStan narrows the native type,
+    beside the type the flow holds. A comparison, a test of truthiness and `in_array()` over
+    a list of values narrow it by the bound and the values as typed: under
+    `@param int<0, max> $a` over `int $a`, `$a > 0` makes PHP's `int` an `int<1, max>`, and
+    `if ($a)` after it stays reported, as PHPStan reports it; under `@param positive-int $a`,
+    the outer test of `if ($a) { if ($a) … }` stays open and the inner one is reported. A
+    property and an offset a docblock refines are narrowed the same way: after
+    `if (!$this->ids) { return; }` with `@var non-empty-list<int>` over `array`,
+    `if ($this->ids)` is reported. The narrowed PHP type is kept as a member of the path, so
+    that a call that may change the object forgets it with the path; what a write and a
+    join make of it is below.
+
+    Every other test that changes what is known of a value's truthiness narrows PHP's type
+    by the type it specifies: `isset()` and `empty()`, `if ($x = …)`, a comparison with `[]`
+    loose or strict on either side, `count()` compared with `===` or ordered,
+    `array_key_exists()`, `is_a()`, `gettype()` and `== null`. `count()` and
+    `array_key_exists()` make a PHP type that is `mixed` what they leave of the documented
+    type, as PHPStan computes the type they specify from it: a `list<int>` an inline `@var`
+    declares is a `non-empty-list<int>` where `count()` is above 0, while a value documented
+    as `mixed` stays `mixed`, `count($m) === 0` leaving it an empty array or a `Countable`,
+    which is truthy. A value loosely unlike the empty array is found truthy only where every
+    member of its types is an array, as PHPStan decides: `0`, `0.0`, `''` and `'0'` are
+    unlike `[]` as well. A strict comparison with a value the documented type cannot hold
+    takes nothing from PHP's type where it fails, `$a !== 0` of a documented `int<1, max>`,
+    as PHPStan specifies nothing there; and `== null` of a value of a type parameter takes
+    the falsy values from PHP's type where it does not hold, not the truthy ones where it
+    holds, as PHPStan does. A verdict PHP's type decides names that type: after `$a !== []`
+    on a documented `list<int>` the message says `non-empty-array`.
+
+    `isset()` and `!empty()` of an offset narrow PHP's type of the variable or the static
+    property holding it, unless its type is plain `mixed` or a type parameter without a
+    bound, as PHPStan's `isset()` does: the holder is an array that has the key, an unsealed
+    shape with that entry, as PHPStan's `hasOffset()` has it, so that an `unset()` of
+    another key leaves it non-empty and one of that key may empty it. A PHP type that is
+    `mixed` becomes an array with the key or an `ArrayAccess`, which is truthy, for a key
+    that is no number; where the key may be a number the value may also be a string, `'0'`
+    among them, and nothing is decided. An instance's property or an offset that holds the
+    offset tested is left as it was, as PHPStan 2.3 leaves its native type. An ordering
+    against an int takes
+    from PHP's type of a variable a docblock refines, beside the ints out of range, the
+    `null`, `false`, `true` and `0.0` that PHP's comparison with that int rules out, as
+    PHPStan's does: `$a > 0` leaves a `bool` `true` and a `?int` an `int<1, max>`, and
+    `$a >= 0` takes none of them. And a callable-string is never falsy, no function being
+    named `''` or `'0'`: `is_string($c)` of a `?callable` decides `$c ? 1 : 2` after it.
+  - *What a test of truthiness found is kept* (2026-11-27). A variable an inline
+    `@var` declares holds what the tag says and nothing PHP guarantees, as PHPStan's native
+    type of it is `mixed`: after `/** @var list<string> $errors */ $errors = [];`,
+    `if ($errors)` is open. PHPStan narrows that `mixed` by the test, to `mixed~falsy`, and so
+    decides the same test again; no type of the lattice spells that, nor a string that is
+    not `'0'`. What a test of truthiness found of a variable or a path, truthy or falsy, is
+    kept instead, beside PHP's type of it, through what PHPStan's narrowed native type goes
+    through, a join, a loop or a write (below); a truthy one only where PHPStan's narrowed
+    native type is truthy, not of a float or an iterable, from which it takes neither `0.0`
+    nor the empty array. `if ($errors) { if ($errors) … }` and, under `@var non-empty-string`
+    over `string`, `if ($this->name) { if ($this->name) … }` decide the inner test, as
+    PHPStan decides it. So a test of truthiness repeated on an unchanged string or `mixed`
+    value is reported now: `if ($s) { echo $s ? 1 : 2; }` is `P2402`.
+
+    Where ways meet, a verdict stays where every way in holds the same one, whether a test
+    found it there or PHP's type of the value written there decides it: after
+    `if (!$xs) { $xs = ['a']; }`, `if ($xs)` is always true, as PHPStan's `mixed~falsy` joined
+    with `array{'a'}` is truthy. A way that wrote a value PHP does not certify, or never
+    tested the variable, leaves the test open. A loop's fixed point compares PHP's type of
+    each variable and what a test found of it, as it compares their types, and what a
+    `finally` block wrote or found holds after the `try`. Nothing is kept of a variable a
+    closure holds by reference, and no verdict is given of a value on a way that cannot
+    run.
+  - *A write gives PHP's type as PHPStan's native type has it* (2026-11-27). An assignment
+    gives a variable, a property, a static one however it is spelled, and an offset with a
+    PHP type of its own the PHP type of the value written: `self::$map = []` makes it empty,
+    `$this->queue[] = 1` non-empty, and the lazy initialisation
+    `if (!self::$names) { self::$names = load(); if (!self::$names) … }` decides nothing, as
+    no value does that a docblock alone calls non-empty. A step and a compound assignment
+    give the result computed on PHP's types of the operands, member by member:
+    `self::$count++` after `!self::$count` is 1, and `''` or `'0'` joined to `'x'` is
+    `'x'|'0x'`. `??=` leaves as it was a value that is not null to PHP, or that a test found
+    truthy. An offset written or appended makes an array, a `null` or a `false` holding it a
+    non-empty array to PHP, and leaves a variable's `mixed` as it was unless a test found it
+    falsy. A destructuring gives a path the PHP type of its element, and `unset()` takes
+    the entry from PHP's type of the array it was in. A `foreach` by reference over a
+    property or an offset forgets what a test found of it. A write into a value of a type
+    parameter that a test narrowed to an array leaves the array, no longer `T` ("A narrowed
+    type parameter is the parameter still", below): the false `P2302` on such a write is
+    gone, and a `return` of the value where `T` is wanted is `P2202` with the line of the
+    write, as PHPStan reports it.
+
+    One of PHP's own array functions leaves in a by-reference argument what it leaves of
+    the argument's PHP type, computed as what it leaves of the refined one ("What PHP's own
+    functions write", below): a sort keeps a non-empty array non-empty, so that
+    `if (self::$names) { sort(self::$names); if (self::$names) … }` decides the inner test;
+    `array_push()` and `array_unshift()` make the array non-empty and with no value write
+    nothing; `array_walk()` keeps an empty array empty. Where PHP's type is the `mixed` of
+    an inline `@var`, the verdict is kept only through a sort that keeps the keys, as
+    PHPStan has it: `asort($xs)` between two tests leaves the second decided, `sort($xs)`
+    does not. `settype()` keeps a verdict where PHP's cast keeps it for every value PHP's
+    type of the argument may hold, by a table taken from `php` over the edge values: a
+    truthy int made a string is a truthy string, while a string made an int decides
+    nothing, `'abc'` being 0.
+  - *Where the checker still differs* (2026-11-29). One finding that the checker made before
+    the rule, and that PHPStan makes, is dropped and **accepted as a known difference**
+    (2026-11-29): after `/** @var list<string> $xs */ $xs = json_decode($json, true);` the
+    inner test of `if ($xs) { settype($xs, 'array'); if ($xs) … }` is open. PHPStan's
+    `SetTypeFunctionTypeSpecifyingExtension` casts the refined type and overwrites the
+    native type with the result, which takes the `@var` type for the truth, as the checker
+    did. Both reported the same way where the value may be an object, as after
+    `json_decode($json)`, which is untrue of PHP: an object without properties made an
+    array is `[]`. The claim is true in the form above only because `json_decode()` returns
+    no object where `$associative` is true, which neither tool knows of the call's PHP
+    type. A verdict is kept through `settype()` where PHP's type of the value bears it out,
+    and no exception is made for that one form; the parity run's list names the line.
+
+    Other claims of PHPStan's that PHP does not bear out are not followed either, and the
+    test after each stays open: `unset($m[$k])` after `isset($m['a'])`, where PHPStan keeps
+    `hasOffset('a')` though `$k` may be `'a'`; `isset($a[0])` on a `T of array|string`, where
+    PHPStan takes `string&hasOffset(0)` for truthy though `isset('0'[0])` holds and `'0'` is
+    falsy; and a variable a closure holds by reference, tested again after the closure ran,
+    which may have emptied it.
+
+    The checker's type is wider in one place, the ternary above. It is stricter, and true,
+    in one: the code after an "always false" that both report is `P2401`, unreachable, where
+    PHPStan says nothing more. And it is more lenient, as before the rule, where the lattice
+    cannot write what PHPStan's native type holds. A range PHP's type was narrowed to is
+    lost at a step, a sum or a product, so that `if ($a > 0) { $a++; if ($a) … }` under
+    `@param int<0, max> $a` is open where PHPStan has it always true (§10, "Arithmetic on an
+    int range"). A string found truthy and joined to another, `$s .= 'x'`, is no longer
+    known truthy. An array found empty and sorted is no longer known empty. And `$n > 0` of
+    a `?int $n` that no docblock refines leaves `if ($n)` open.
+
+    Measured on the 5,832 generated cases built for the rule on narrowed type parameters,
+    920 of the false findings made before are gone, 19 findings are new, each of them
+    PHPStan's too, and none that PHPStan makes is lost.
+  The corpus file is `truthiness-of-a-documented-type.phn`, plain PHP held to PHPStan as
+  written. The six dogfood trees report what they did.
 - **`@var` narrows, never widens** (2026-10-29). Above an assignment, the tag's type must be a
   subtype of what PHP declares for the value (PHPStan's `varTag.nativeType`); a literal value must
   fit the tag instead. Above any other statement, `@var T $x` retypes `$x` for what follows; above
   a `return`, an unnamed `@var T` types the returned value. A `@var` on a promoted constructor
   parameter types the parameter and the property (`phn migrate` lifts it into the declaration).
+  *Since 2026-11-27 (`P2212`)* the tag is held to the value as PHPStan's `VarTagTypeRuleHelper`
+  holds it, in three ways, above an assignment and above a `return` alike. Until then `null`
+  and a named constant, which the parser leaves as names, were values whose PHP type the tag
+  must narrow, so that `/** @var string|null $last */ $last = null;` was reported; any other
+  literal, a class's constant and `new` were held to the tag accepting them, which reported
+  `[]` under `@var non-empty-list<int>`, a shape literal under a tag with a key more and
+  `new Base()` under a narrowing `@var Child`, and passed an enum's case under its enum and a
+  class's constant `[1, 2]` under `list<int>`.
+  - *An array literal, a constant fetch (`null`, `true`, `false`, a named constant) and a
+    scalar written out* only have to share a value with the tag. `[]` is any array. Another
+    array literal is compared entry by entry with a shape, each key of it one the tag has
+    and its value one that may hold the tag's, and with any other array by its keys and its
+    values together, nested arrays the same way: `[1, 'a']` passes under `list<int>`,
+    `['id' => '', 'name' => 0]` does not under `array{id: int, name: string}`, nor
+    `['a' => ['x' => 1]]` under `array<string, list<int>>`. A key of the tag the literal
+    lacks is no difference to PHPStan, so `['a' => 1]` passes under
+    `array{a: int, b: string}`.
+  - *`new`, its type arguments left out, and a class's constant* are held as PHPStan's
+    widening check holds them. An iterable tag over an iterable value must name a class the
+    value may be, one it is, extends or implements, or an interface it may come to
+    implement, and the tag's values must be ones the value's hold: a final collection that
+    implements `IteratorAggregate<int, User>` passes under `@var \IteratorAggregate<int, User>`,
+    the bare `@var \IteratorAggregate`, whose values are `mixed`, does not, nor
+    `@var \ArrayIterator` over `new \ArrayObject()`. A constant scalar only has to share a
+    value with the tag. Anything else, an enum's case among them, must be narrowed by the
+    tag.
+  - *Any other value* is held to its PHP type, which the tag must narrow, as before. For a
+    call of one of PHP's own functions that type is the one PHP guarantees ("Docblock types
+    are not certain", above), its range included, as PHPStan holds the tag: `@var int` over
+    `count()` or `strlen()` and `@var int|float` over `abs()` are reported. A range only the
+    checker infers, where PHP gives the value no type of its own (a ternary, a `match`, an
+    offset of a local array, a docblock's range among them), is no guarantee the tag is held
+    to, nor is a single integer, as before.
+  - *New findings a project will meet*, each as PHPStan reports it: `@var Suit` over
+    `Suit::Hearts`, `@var Base` over `new Child()`, `@var float` over `0`, `@var list<int>`
+    over a class's constant `[1, 2]`, and the tags over `count()`, `strlen()` and `abs()`
+    above.
+  The corpus file is `var-tag-over-null.phn`, plain PHP held to PHPStan in both directions; no
+  difference is known.
 - **Extensions come from `php`** (2026-10-29). The embedded stubs are php-src's; the classes,
   functions and constants of every other extension the local `php` has loaded — ext-mongodb,
   redis, amqp, apcu — are generated from its reflection, once per extension version, PHP version
@@ -560,6 +821,52 @@ turned it into a test.
   user declares nullable) is not reported as impossible, because the trait's code serves both;
   PHPStan, analysing per user, reports it in that user's context. Static properties through
   `self::` and `static::` are not looked through yet (vault `open-items`).
+  *`self`, `static` and `parent` name the class using the trait* (2026-11-27; `P2107`, `P2011`).
+  PHP resolves them in a trait to the class that uses it, and PHPStan reads the trait's
+  members in the context of each such class. Until then `new self()` in a trait's body was
+  reported as instantiating the trait and every use of `parent` as the trait having no
+  parent, and a trait's method, copied into the class that uses it, kept `self` as the
+  trait: with `same(self $o): self` brought in by a trait, `$named->same($named)` was reported
+  as passing a `Named` where the trait was expected.
+  - *Seen from a caller*, a member copied into the class using the trait reads `self` as
+    that class: a method's parameters, return and `@phpstan-self-out`, a property's type and
+    a constant's, native or documented, with `self` inside a type argument, a callable's
+    signature or a nullable type, and `static` and `$this`. A trait used by a trait passes
+    the reading on, and an alias or `insteadof` takes the method as copied.
+  - *The body*, checked once for all the classes using the trait (those whose own method
+    replaces the one checked aside), reads `self`, `static`, `$this`, `self::class`,
+    `static::class` and the type of `new self` as the trait's own type, as its signatures and
+    properties read `self`, so that `return find(self::class, $id)` for `?self` and the
+    singleton `self::$instance ??= new static()` hold.
+  - *`new self` and `new static`* make the class using the trait: an abstract one is
+    reported for `new self`, an enum for both, and the arguments are checked against its
+    constructor, the first user's where they differ. A trait no class uses runs nowhere, and
+    its `new self` is not judged. `__CLASS__` is some class's name, as PHPStan types it;
+    `is_a()` and `is_subclass_of()` narrow by several names.
+  - *`parent`* is the parents of the classes using the trait in `new parent`, calls,
+    constants, static properties, `::class` and `instanceof`; such a class without a parent
+    is reported by name, where PHPStan reports `class.noParent` in its context.
+  - *A value of the trait's type* is accepted where a type that every class using the trait
+    is, is expected, and is final where every one is: `$registry->add(new self())` into an
+    interface each user implements passes. One way only: no class is the trait, so another
+    user's object is not taken for `self`, and `instanceof` a trait is never true in plain
+    code, as in PHP.
+  - *A type test of the trait's own type is decided for no user*, as PHPStan decides none of
+    `$this instanceof Loggable` in a trait. A strict comparison is decided where every user
+    decides it alike: `self::class === Other::class` for an `Other` no user is stays always
+    false. `static` and `$this` name the class or a subclass, so a `class-string` of either
+    may be a subclass's name.
+  - *Two wider readings were tried and withdrawn.* `self::class` as the using class inside
+    the body, with the trait's own signatures left the trait, drew false findings in finder
+    and `equals()` traits. A trait and its users standing for one another in the lattice
+    reported `assert($this instanceof Model)` in traits and accepted too much.
+  - *Left as it was.* `self::class` in the body is read as the trait's name where its value
+    counts: an array keyed by the using classes' names and read with it, `$names[self::class]`,
+    is a false `P2313`, and a `match (self::class)` over those names without a `default` a
+    false `P2304`. And on a trait no class uses PHPStan reports `trait.unused`, a finding
+    about unused code that the checker does not make.
+  The corpus files are `trait-self-parent.phn` and `self-in-trait-signature.phn`, plain PHP
+  held to PHPStan as written. The six dogfood trees report what they did.
 - **A readonly property is initialised by its constructor** (2026-11-06, `P2515`, PHPStan's
   `property.uninitializedReadonly`, `MissingReadOnlyPropertyAssignRule`). A readonly property of
   a class — every property of a `readonly class`, and those a trait brings — that has no default
@@ -662,7 +969,8 @@ turned it into a test.
   names; `array_map` over several arrays gives its callback one value of each; `array_filter`
   keeps what its callback's condition (or a predicate such as `is_string(...)`) narrows to.
   **Narrowing:** `is_string($data[$field] ?? null)` with `$field` one of a few literals narrows
-  each offset; destructuring reads narrowed offsets; a method or static call with constant or
+  each offset (since 2026-11-27 the offset as written alone: "An offset a shape might lack",
+  below); destructuring reads narrowed offsets; a method or static call with constant or
   variable arguments is a path (`assertNotNull($e->last(X::class))`), `$events[$i]` too, dropped
   when the variable is assigned; `assertTrue($cond)` applies the condition; a `/** @var */`
   before any statement retypes the variable; a by-reference closure use is also what the body
@@ -716,6 +1024,65 @@ turned it into a test.
   hole of the same kind for index access. A string key read back from an array (`foreach`,
   `array_keys`) is never a decimal integer, so the common re-keying loops are sound as they
   are; a later analysis rule (M6) may flag string keys that come from input if the hole bites.
+- **A string literal's type holds the value PHP gives it** (2026-11-27; `P2305`). A
+  double-quoted string decoded `\n`, `\t`, `\r`, `\\`, `\"` and `\$` alone, so `"\x41"` was
+  typed `'\x41'`, and comparing it with `'A'` was reported as always false, where PHP holds
+  `"A"` and PHPStan types the literal `'A'`. A literal is decoded as PHP's scanner decodes it
+  (`zend_scan_escape_string`): `\v`, `\e` and `\f`, one or two hex digits after `\x`, one to
+  three octal digits and `\u{…}` as well, an unknown escape kept as written, a `b` prefix
+  dropped.
+  - *A heredoc or a nowdoc of text alone*, which PHP's parser takes for a constant string, is
+    typed as the literal it holds, as PHPStan types it, where it was a `non-empty-string`:
+    its lines lose the closing marker's indentation, and a heredoc's escapes are decoded but
+    `\"`, which it keeps. A comparison such a literal decides is reported now, as PHPStan
+    reports it.
+  - *Whatever reads a literal's value reads it through the one decoder*: types, array keys
+    and offsets, `match` arms, class and callable names, and the pattern `preg_match()` reads
+    ("What PHP's own functions write", below).
+  - *A quoted string of a docblock*, a literal type or a shape's key, is read as phpdoc-parser
+    reads it: a double-quoted one decodes the escapes of PHP's strings but `\$`, a
+    single-quoted one `\\` and `\'` alone. Before, `\"` was decoded in a single-quoted string
+    too, and a shape's key not at all. A docblock shape that writes one key twice, `'A'` and
+    `"\x41"`, has one entry with the last type, as PHPStan reads it.
+  - *In a message* a literal that holds a control character is printed in double quotes with
+    its escapes, `"a\tb"`, as PHPStan describes it, instead of with the raw character, which
+    an emitted docblock cannot hold. A literal is cut as PHPStan's
+    `ConstantStringType::describe()` cuts it, at 20 characters and the end of a word, with an
+    ellipsis, so that a heredoc of a hundred kilobytes compared with `'x'` is not written out
+    whole; one shaped as a namespaced class's name stays whole, as PHPStan keeps a
+    class-string literal. Types compared, keyed or written into code are printed whole.
+  The corpus file is `string-escapes.phn`, each case held to PHPStan, and 47 decoded values
+  were compared with `php` itself; no difference is known. The six dogfood trees report what
+  they did.
+- **`++` and `--` take the operands PHPStan's rule allows** (2026-11-27; `P2301`, PHPStan's
+  `InvalidIncDecOperationRule` on PHP 8.5). `++` and `--` were refused on any operand with
+  `null` among its members, so `$n++` with `?int $n` was reported, where PHP makes `null` 1
+  and PHPStan allows it. The operands are an `int`, a `float`, a numeric string, a `GMP`, a
+  `SimpleXMLElement` or a `BcMath\Number`, and `null` for `++`; a `SimpleXMLElement` and a
+  `BcMath\Number` were refused before as well. A step is typed as PHPStan types it, as the
+  sum or the difference with 1 where `null` counts as 0: a nullable int stepped either way is
+  an `int`, a nullable float incremented is `1|float`, and `null` decremented stays `null`.
+  - *New strictness.* A decrement of `null`, alone or in a nullable type, leaves it `null`,
+    which PHP warns of and PHPStan refuses: it is reported, `null` alone included, which
+    passed before, and the message names the decrement, "cannot decrement int|null: a
+    decrement of null has no effect". `mixed` is refused either way, as PHPStan refuses it,
+    where it passed. Stepped, it is PHPStan's benevolent `(int|float)`, which an `int`
+    parameter takes, where it stayed `mixed` and was reported there. `bool`, an array and an
+    object are refused either way.
+  - *Two findings stay.* A ranged int stepped is a plain `int`, as the lattice does no
+    arithmetic on ranges (§10, "Arithmetic on an int range"): under
+    `@param non-negative-int|null $count`, `$count++; return $count;` for a
+    `non-negative-int|null` return was refused at the step and is `P2202` at the `return`
+    now, where PHPStan has `int<1, max>`; the form without `null` was `P2202` there before
+    too, and a property documented `non-negative-int|null` is `P2201` at its step. They are
+    false findings, which the parity run's table names. And a constant, a property or a
+    static call of an unknown class is typed `mixed`, not as the error a reported expression
+    gives ("One mistake, one diagnostic", above), so `$x = \Nope\Thing::CONST; $x++;` draws
+    "cannot increment or decrement mixed" beside the unknown class, as `$x . 'a'` drew
+    "mixed cannot be converted to string" before.
+  The corpus file is `steps.phn`, beside `string-steps.phn` for the steps of a string, each
+  case held to PHPStan but the three lines of the ranged int. The six dogfood trees report
+  what they did.
 - **Offsets and iteration on what may have neither** (2026-11-02, tq-cli's tests). An offset
   read, write, append or `unset` on `mixed`, and an offset read on `object`, `iterable` or a
   type parameter bounded by nothing, `mixed` or `object`, is `P2302`; destructuring `mixed` is
@@ -797,6 +1164,85 @@ turned it into a test.
     (`IsSubclassOfFunctionTypeSpecifyingExtension`): `$allow_string` defaults to true there and
     to false for `is_a()`, so a string it answers true for is `class-string<Foo>`. Read as
     `is_a()`, the string narrowed to `never`, and an array keyed by it held nothing.
+- **`is_callable()` meets a string or an array as PHPStan does** (2026-11-27; `P2402`). The
+  lattice met a string, an array, a shape and an iterable with `callable` as types of different
+  kinds, which is `never`: `is_callable($handler)` on a `string` was "always false", and the
+  code it guarded went unchecked. A string may name a function and an array may be
+  `[$object, 'method']`, so the meet is now PHPStan's. The code in such a branch is checked
+  from now on, and what it holds may be reported where nothing was before.
+  - *What the true branch holds.* A string is a `callable-string` the test proved, never empty
+    and never a number. A `class-string` is that `class-string` marked a callable, as PHPStan
+    has `callable&class-string`: only the test sets the mark, and it goes with the class the
+    string names. `array<K, V>` is the array form of a callable, a list of an object or a
+    string and of a string, each entry met with `V`, and nothing where `V` holds no string. A
+    shape whose keys are 0 and 1 is that list, marked callable, and any other shape nothing.
+    An iterable is the array form or a `Traversable` that is callable. An object of a class
+    final by its keyword and without `__invoke()` is no callable, and a case of an enum with
+    `__invoke()` is one; a class marked `@final` in its docblock may have a subclass that is
+    callable, as PHPStan has it. A `Closure` is no iterable, string or array.
+  - *Where a form is taken.* A `callable-string` is taken where a callable of any signature is
+    expected, and so is a `class-string` the test proved, which is taken for a
+    `callable-string` too; none of them where a `Closure` is. A `class-string` no test proved
+    is not taken where a `callable-string` is expected, which PHPStan refuses as well. A
+    two-entry list is still taken where a callable is expected.
+  - *What a docblock's `callable-string` proves* is nothing to a comparison, through a join
+    too, as PHPStan does not take the docblock as certain ("Docblock types are not certain",
+    above); one that `is_callable()` proved is never `''` and never a number.
+  - *The false branch* keeps a two-entry list unless it is known to be a callable: the method
+    a literal names exists on the object's class, or the class's name answers as the next
+    item says. A method a final class lacks, with no magic method to answer for it, makes the
+    test always false, a class final by its docblock included, as PHPStan's
+    `ObjectType::hasMethod()` has it. A test is always true only where its false branch is
+    left with nothing, and an array of an object written in the call, `is_callable([$o,
+    'm'])`, is never always true, as PHPStan reads that one as a test of the method.
+  - *An array that names a class's method* (2026-11-28, 2026-12-04), the class written as a
+    literal, `self::class`, `static::class`, `$this::class` or held as a `class-string<C>`,
+    is answered as PHP answers it (`zend_is_callable_check_class()`), by the scope the test
+    is made in. A static method that is not abstract is a callable from anywhere, through a
+    `class-string` too. An abstract static one is none by the class's own name, which PHP
+    cannot call, and a callable by `static::class` in a body with `$this`, which names an
+    object's class. A method that is not static is a callable in a body with `$this`, by the
+    name of the body's class or of a class it extends, since PHP binds it `$this` there; it is
+    none in a body without `$this` and by an unrelated class's name, and uncertain by a
+    `class-string` that may name a subclass. A method the class lacks is a callable where PHP
+    calls a magic method for it: `__call()` for an object, and for the class's name in a body
+    with `$this` that runs in the class named or in a subclass of it, and `__callStatic()` for
+    the class's name; a subclass inherits both, so that holds of a class that is not final. A
+    union of method names is a callable where each is one, none where none is, and uncertain
+    otherwise. A `class-string` decides no test false: `class-string<C>` comes from a docblock
+    as a rule, and a finding drawn from it alone would be one PHPStan does not make. In a
+    trait's body the test is answered in the scope of each class that uses the trait ("A trait
+    sees its users") and decided where every one answers alike; where one user lacks the
+    method it is uncertain, and a trait no class uses decides nothing.
+  - *`$f(...)`* of a callable is a `Closure` with the callable's signature; of a string or an
+    array that names a function or a method the checker knows, a `Closure` with that one's
+    signature, the receiver's type arguments applied; of a `'Class::method'` string that names
+    a method that is not static, or of another callable-string or callable array, a `Closure`.
+    It was typed as `$f` itself, so returning it where a `Closure` is declared was `P2202`.
+  - *Where the checker differs*, each place named in the parity run's lists. In four it says
+    what PHP does, and PHPStan's claim is untrue of PHP. `is_callable([$m, 'anything'])` on a
+    class that lacks the method and has `__call()`, and `[C::class, 'anything']` on one with
+    `__callStatic()`, are always true, where PHPStan, which counts neither, has the test
+    always false of a final class. `[self::class, 'm']` of a method that is not static, in a
+    body with `$this`, is always true, where PHPStan has it always false. An abstract static
+    method by `static::class` in a static body is left uncertain, where PHPStan has it always
+    true though the body may run through the abstract class. And `[self::class, $b ? 'make' :
+    'inst']` in a static body, one name static and one not, is left uncertain, where PHPStan
+    has it always true. It is more lenient than PHPStan in two. A method that is not static,
+    named through a `class-string` or an object's class from outside any object, is left
+    uncertain by the rule on class-strings, where PHPStan has the test always false. And a
+    `callable-string` a test proved is taken where a `non-falsy-string` is expected, which the
+    checker reads as a `non-empty-string`, where PHPStan refuses it: `'0'` names no function.
+    It reports one kind of line PHPStan passes: a `callable-string` a docblock declares is not
+    taken where a `non-empty-string` is expected, as before the rule, since the lattice holds
+    no non-emptiness of one it was not shown, so that the docblock decides no comparison.
+    Two things are shared with PHPStan and untrue of PHP. Visibility is not asked: a private
+    or protected method named from a scope that cannot reach it is taken for a callable,
+    which PHPStan refuses only of a private method that is not static. And
+    `is_callable($s, true)`, the check of syntax alone, is taken as proof, as the
+    three-argument form is.
+  The corpus file is `is-callable.phn`, each case held to PHPStan in both directions. The six
+  dogfood trees report what they did.
 - **Type tests are PHP's own** (2026-11-09, roadmap D26, `generics.md` §11.5). With `is` and `as`
   gone, the predicates of §3.4 are the only type tests, and the checker narrows through them as
   PHPStan does. A guard of the programmer's own is a function or method with `@phpstan-assert`,
@@ -808,6 +1254,112 @@ turned it into a test.
   (`strings.md` §6); without the literal it narrows nothing, since `mb_internal_encoding()` decides
   at run time. PHPStan has no `bytes`, so parity is not at stake there. A leftover `is` or `as` is
   `P1001`, and `P3011` and `P3012` are retired.
+- **A conditional guard tag holds negated in the other branch** (2026-11-27). A call's
+  `@phpstan-assert-if-true` tag narrowed the branch where the call answers true and left the
+  other one as it was, where PHPStan takes the asserted type away
+  (`Assertions::getAssertsIfFalse()`), and takes an `-if-false` tag's type away where the call
+  answers true. So `if (isInt($a)) { return [$a]; } return $a;` under `list<int>|int` was
+  `P2202` at the second `return`, which PHPStan passes.
+  - *Each `-if-true` tag holds negated where its call answers false, and each `-if-false` tag
+    where it answers true*, on a function, a method, a static method and `$this` alike; a
+    negated tag (`!T`) leaves the part that is a `T` there. Several tags hold together, each
+    negated, as PHPStan joins them. A branch is narrowed from what it holds already, so that
+    a tag and the other branch's negated one on the same argument meet.
+  - *Not negated* are the exact `=T` form, which PHPStan never negates, and the overlay's tags
+    of PHP's own functions, which stand in for PHPStan's extensions: `class_exists()` and its
+    kin narrow nothing where they answer false.
+  - *The type is taken away as PHPStan takes it*, member by member, with two exceptions that
+    keep the checker from narrowing further than PHPStan does. A union of arrays one of which
+    is a general array is one array to PHPStan, which the asserted type takes away whole or
+    not at all, so such arrays stay together. And where nothing would be left, the call
+    always answers as the tag names, which PHPStan reports at the call: the argument keeps
+    its type rather than become `never`.
+  - *Through `?->`* a call answers false where it ran and answered false and where its
+    receiver was null, which it does not tell apart. PHPStan narrows the branch where it
+    answers true, by the `-if-true` tags and the negated `-if-false` ones, the receiver there
+    one that ran it, and leaves the other as it was, the `-if-false` tags' own branch
+    included, and so does the checker.
+  - *A call made as a statement answers nothing.* It applied its `-if-true` tags as if it had
+    answered true; it now applies its unconditional tags alone, as PHPStan does there, and a
+    use that relied on such a tag after the call is reported.
+  - *The bare spellings* `@assert`, `@assert-if-true` and `@assert-if-false`, which PHPStan
+    passes over, are read like the prefixed ones (§3.4) and negated alike: for a bare tag the
+    checker narrows where PHPStan does not.
+  The cases are in `guards.phn`, each held to PHPStan: every form of tag, several tags,
+  members and `$this`, `?->` and a call as a statement. The six dogfood trees report what
+  they did.
+- **An object whose class equals `Dog::class` is a `Dog`** (2026-11-27). A comparison of
+  `$x::class` or `get_class($x)` with a class written `Dog::class` (`self::class` and
+  `parent::class` too), with `===` or `==`, on either side, narrows `$x` to that class where
+  they are equal, the other branch with `!=` and `!==`; so do a `switch` case and `in_array()`
+  over such classes with its strict flag. PHPStan narrows the object so. Until then the
+  comparison narrowed nothing but in a `match` arm, and
+  `if ($a::class === Dog::class) { $a->bark(); }` on an `Animal $a` was `P2006`, a method
+  `Animal` lacks.
+  - *Where they differ nothing is taken away*, as PHPStan takes nothing away: an object that
+    is not exactly a `Cat` may be a subclass of `Cat`. A `match` arm no longer takes its class
+    away from the arms after it either, which wrongly removed a subclass of a class that is
+    not final.
+  - *What narrows nothing*, as in PHPStan: a class name in a string, another object's class,
+    a `class-string` value and `static::class`. Nor does a class not known, whose name is the
+    one finding (`P2001`): `$b::class === Missing::class` is no longer reported as always
+    false beside it, as the name PHPStan reads there may be any class's. A call on the object
+    under such a comparison is judged against the declared class, where PHPStan narrows to
+    the class not known and reports the call on it, on the same line.
+  - *In a trait's body* `self::class` narrows to the trait's own type, the `self` of its
+    signatures.
+  - *Two comparisons are no longer always false.* `static::class` and `$this::class` may be
+    any subclass's name, so their comparison with a subclass written `Kid::class` is not. And
+    `$x::class` of an `$x` a docblock refines is the class PHP holds `$x` to: `@param Dog $a`
+    over a native `Animal` does not make `$a::class === Cat::class` always false, as PHPStan
+    with `treatPhpDocTypesAsCertain` off does not report it ("Docblock types are not
+    certain", above).
+  The corpus file is `class-identity-narrows.phn`, plain PHP held to PHPStan as written; no
+  line is known that one reports and the other passes.
+- **The result of a call with certain side effects is not remembered** (2026-11-27; `P2103`).
+  A test of `$lexer->next()`, a method tagged `@phpstan-impure`, was remembered as a test of
+  any method's result is, so that the next call read as narrowed: in
+  `if (is_int($lexer->next())) { takesNumber($lexer->next()); }` the second call was taken for
+  an `int` and passed, where PHPStan reports `int|string given`. PHPStan remembers no value of
+  a call whose side effects are certain (`DefaultNarrowingHelper::isSubjectValueRemembered()`),
+  and remembers that of a call that only may have them. A path that reads the result of a
+  method with certain side effects is no longer narrowed, by a test of PHP's or by a guard's
+  tag, nor is a member or an offset of such a result. A narrowed result of such a call, used
+  again, is reported now, as PHPStan reports it.
+  - *Such a method* is one tagged `@phpstan-impure`, or one of PHP's own that PHPStan lists
+    with side effects though it returns a value (`SplFileObject::fgetc()`). A method whose
+    docblock says nothing of purity, `{@inheritDoc}` or a `@return` alone, or that has none,
+    takes it from the one declaration PHPStan merges its docblock with
+    (`ResolvedPhpDocBlock::mergePureTags()`), read the same way: the parent's method where it
+    resolves a docblock, else the first interface's that does, so that a parent's `@return`
+    alone keeps an interface's `@phpstan-impure` out. A `@phpstan-pure` of its own says no.
+  - *On a union receiver* the side effects are certain only where the method of every class
+    has them.
+  - *Remembered as before* are an untagged method's result, and a call made with `?->`, which
+    PHPStan narrows through its plain twin.
+  The cases are in `call-invalidation.phn`, each held to PHPStan; no difference is known.
+- **A value a reported test made `never` draws no second finding** (2026-11-27). A test
+  reported as always true, `$item instanceof Item` for an `Item`, leaves its other branch
+  with a value that cannot be. The test is reported there (`P2306`, `P2402`), and the checker
+  reported what that branch did with the value as well: an offset read or written (`P2302`),
+  a `foreach` over it and an unpacking (`P2303`), a call (`P2109`), a clone (`P2310`) and a
+  property written (`P2105`), a second finding of the one mistake ("One mistake, one
+  diagnostic", above), where PHPStan reports none.
+  - *The mark.* Where a test is reported as always true or always false, the variables and
+    paths it narrowed to `never` in a branch are marked there, and a closure created in the
+    branch keeps the mark on what it captures. Such a value draws none of those findings. Its
+    offset, a property and a call's result still read as `mixed`, as PHPStan reads them, so
+    that echoing one is reported as PHPStan reports it, and a destructuring or a `foreach`
+    over it gives `never`.
+  - *Only the test's own finding marks anything, and only what that test made `never`.* A
+    value another test of the condition made `never`, `$x !== null` in
+    `is_int($n) && $x !== null`, keeps its findings, and a test reported in a closure within
+    the condition marks nothing outside it. So does any value that is `never` where no test
+    was reported so, which the checker's own reading may have made so (a reference kept in
+    an array, which it does not follow): they may be the only findings on a real mistake.
+  The rule removes findings only, and only in branches already reported as unable to run.
+  The corpus file is `never-values.phn`, each case held to PHPStan, the reference kept in an
+  array among them; no difference is known.
 - **An override is held to every declaration it overrides, and to Phaenon's types** (2026-11-13,
   completed 2026-11-15; `P2502`, PHPStan's `method.childParameterType` and
   `method.childReturnType`). A method is compared with the nearest declaration up its parent
@@ -949,6 +1501,64 @@ turned it into a test.
   declared. PHPStan's other refusals by call form (a separator that is no string before an
   array, a string alone) are not modelled yet. The lowering that showed the gap is in
   `php-versions.md` §5.3.
+- **A callback of PHP's own functions is typed from the call** (2026-11-27; `P2103`, PHPStan's
+  `argument.type`). Three functions hand their callback what the call's other arguments
+  decide, and the overlay's one signature for each refused code that PHP runs and PHPStan
+  passes. Each is read as PHPStan's extension for the function reads it.
+  - *`array_walk()` passes its third argument on*, after the value and the key. The overlay
+    typed the callback `callable(V, K): mixed`, so a closure that takes the argument was
+    refused: `array_walk($xs, function (int &$v, string $k, int $add): void { … }, 3)` was
+    `P2103`. The callback is `callable(V, K): mixed`, and `callable(V, K, A): mixed` where the
+    call gives the argument, by position or by its name, `A` the argument's type. A third
+    parameter is held to the argument, and an untyped one takes its type; a callback that
+    needs a third parameter where the argument is not given stays refused, as PHP throws an
+    `ArgumentCountError` there. `V` and `K` are what iterating the walked value gives, read
+    from it and not inferred. They were type parameters the callback's own parameters could
+    choose, so that walking an object that is no `Traversable` accepted a callback that wants
+    a `string` key, where PHPStan has `mixed` for both and refuses it: that call is reported
+    now. A `Traversable` gives its key and value types, and an array or object given as a
+    union gives what its arrays give. An unpacked argument leaves the call as the overlay
+    declares it. `array_walk_recursive()` passes the argument on as well; its stub's
+    `callable` says nothing of what the callback receives, and nothing is held of it, as in
+    PHPStan.
+  - *`array_map()` takes `null` for its callback.* PHP declares the callback `?callable`:
+    `array_map(null, $a, $b)` zips its arrays and `array_map(null, $a)` gives the array back.
+    The overlay typed it `callable(V): R` without the null, so every call that passes `null`
+    was `P2103`, and what it returned was a list of `mixed`. The callback is
+    `(callable(V): R)|null`, and what a call with a `null` callback returns follows PHPStan's
+    extension: the array itself where one is given, and where several are, a list of tuples
+    that hold a value of each array by position, each of which may be `null`, PHP's filler
+    where an array is shorter than another, unless every array is known to be as long as the
+    others (sealed shapes of one size, or one variable given each time). The list is
+    non-empty where the first array is. A callback that may be `null` maps the values or gives
+    the array back, and PHPStan, sure of neither, has the values `mixed`, the keys and the
+    list kept: so does the checker, which read the mapped values before. Whether the callback
+    may be `null` is read from the type the call gave it, whatever expression it is. In one
+    place the checker is stricter: for a sealed shape or a constant array PHPStan maps the
+    values through such a callback all the same, `list{int, int}` to `array{string, string}`,
+    where the checker keeps them `mixed`, which is what PHP may return.
+  - *`preg_replace_callback()` hands a closure the offsets.* Under `PREG_OFFSET_CAPTURE` the
+    callback receives each match paired with its offset, and the overlay typed it
+    `array<int|string, string>` whatever the flags: in a closure written at the call
+    `$m[0][1]` read as a string, and `is_array($m[0])` was `P2402`, "always false". Where the
+    call's flags are known and have `PREG_OFFSET_CAPTURE`, and the pattern is a string
+    written at the call, a closure given as the callback receives the matches as
+    `preg_match()` fills `$matches` under the flag ("What PHP's own functions write", below):
+    each a pair of the match and its offset, a list where the pattern names no group, and
+    under `PREG_UNMATCHED_AS_NULL` as well a value that may be null, the whole match's
+    included, as PHPStan's `PregReplaceCallbackClosureTypeExtension` types the closure. A
+    first-class callable or a callable string is held to the declared type, as PHPStan holds
+    it, and `preg_replace_callback_array()`'s callbacks are typed by nothing but the closures'
+    own parameters, as in PHPStan. One false finding stays: `PREG_UNMATCHED_AS_NULL` alone
+    makes `null` the groups that may take no part in a match, which PHPStan reads from the
+    pattern and the checker cannot yet, so the callback keeps the declared type there, and a
+    test of a group against `null` is still reported as always false.
+  - *A callable among the members of a union is written in parentheses* in a message, as the
+    docblocks the emitter writes and PHPStan's messages have it: `(callable(int): string)|null`,
+    where `callable(int): string|null` read as a callable that may return null.
+  The cases are in `array-walk-argument.phn`, `arrays-functions.phn` and `inference.phn`, each
+  held to PHPStan. The six dogfood trees report what they did, two messages of tq-cli in the
+  new spelling.
 - **An offset of a list that a test of `count()` proves is there** (2026-11-28; `P2202`,
   `P2201`). `for ($i = 0; $i < count($rows); $i++) { $rows[$i]['n'] = 1; }` left `$rows` an
   array of int keys and no list, so returning it as the list it was declared was `P2202` and
@@ -1051,8 +1661,46 @@ turned it into a test.
     and `$r[array_key_first($r)]` on a variable that cannot be empty. A variable holding
     `array_keys()` is not followed, nor an assignment a condition compares with null, as
     PHPStan follows neither. `array_key_exists($k, $r)` with such a key says the array has
-    one of the keys, and `isset($r[$k])` narrows the offset as written as well as each
-    literal's.
+    one of the keys, and `isset($r[$k])` narrows the offset as written (until 2026-11-27
+    each literal's as well: below).
+  - *A test of an offset a variable names narrows that offset alone* (2026-11-27). A test of
+    `$row[$field]`, with `$field` one of a few literal keys, wrote the narrowed union into
+    every offset `$field` may name: in
+    `foreach (['name', 'age'] as $field) { if ($row[$field] === null) … }` the string under
+    `name` became `int|string`, and `return $row['name']` after the loop was a false `P2202`.
+    PHPStan narrows the expression as written: which of the offsets was tested is not known,
+    and each holds what it held. The test narrows `$row[$field]` alone, and where `$field` is
+    one literal, the one offset it names, as if written.
+
+    Where a `foreach` over a list of literal keys ends, PHPStan, which runs such a loop once
+    for each of them, has each offset narrowed as the test narrowed it, and so does the
+    checker: what the test leaves of each offset is kept under a mark of its own, which a
+    write under the array drops and a join keeps only where every way to it made the test,
+    and which a test made before the loop does not leave. A guard that throws keeps
+    `$row['name']` a string after the loop; one that continues leaves it as it was. A key the
+    lattice holds as a short range of ints, `[0, 1]`'s `int<0, 1>`, is read there as the
+    literals in it.
+
+    A way out through `break` leaves the loop in an iteration that tested its own key and
+    those before it. Where nothing wrote `$field` since the iteration began, it holds that
+    iteration's key, so the earliest key its type at the `break` admits, however a test
+    narrowed it (`===`, `!==` in the other branch, `||`, `&&`, `in_array()`), is the earliest
+    iteration the `break` is taken in, and the offsets of the keys up to it are narrowed.
+    Where `$field` was written on the way, by an assignment, a step, an `unset()` or a
+    by-reference argument, or its type admits the first key, the first key's offset alone
+    is. `==` narrows the variable there as `===` does where it compares as `===` does:
+    strings that are not numeric, or ints.
+
+    Two differences stay, and the parity run's lists name their lines. After a `break` under
+    `in_array($field, ['b'], true)` the offset of `'b'` is narrowed, where PHPStan, which
+    does not decide `in_array()` in each key's run, takes the `break` in any and reports the
+    offset: more lenient than PHPStan and sound, since `$field`, unwritten since the
+    iteration began, is `'b'` there, and `$row['b']` was tested on the way. And where the
+    `break` follows a test of a copy of the key
+    (`$copy = $field; if ($copy === 'c') { break; }`) or a by-reference argument of the key,
+    the first key's offset alone is narrowed, where PHPStan narrows those of the keys up to
+    the one whose iteration takes the `break`: a false finding on a later key's offset after
+    the loop. The cases are in `inference.phn`.
   - *A change takes out of a remembered test what it makes stale, and no more* (2026-11-17).
     `$ok = isset($a['k']) && $x !== null;` followed by `sort($a)`, `$a['j'] = 5`,
     `unset($a['j'])` or `unset($a)` dropped everything `$ok` implied, so `$x->m()` under
@@ -1437,8 +2085,9 @@ turned it into a test.
   - *Built in this order.* The rule on writes comes first: without it a narrowed value that
     is written stays `T`, and `return $a` after the write would pass where PHPStan reports
     it. The meet of `string` with `callable` is mended before the rest, since a bound is
-    narrowed by the lattice's own meet and that one is `never` today (`is_callable($s)` on a
-    string is `P2402`, "always false"). Then the forms, with nothing producing them; what is
+    narrowed by the lattice's own meet and that one was `never` (`is_callable($s)` on a
+    string was `P2402`, "always false") until 2026-11-27 ("`is_callable()` meets a string or
+    an array as PHPStan does", above). Then the forms, with nothing producing them; what is
     taken away; what is met; the refinements, the readers of a bound, and `class-string<T>`.
     The corpus files are `narrowed-params.phn` (bounds, tests, and the places that hold a
     value to `T`), `narrowed-params-joins.phn` and `narrowed-params-writes.phn`, each branch
@@ -1483,9 +2132,37 @@ turned it into a test.
     checker and ranges to PHPStan, as the results of `time()` and `mb_strlen()` are, the
     division is benevolent here and ordinary there; the way out is the ranges in the overlay.
     A power with an exponent certainly below zero, and an int to a float exponent, stay the
-    float PHP computes. And an object passed to a function keeps what the flow knew of its
-    properties, where PHPStan forgets it, so a type test after such a call is not reported
-    (§10).
+    float PHP computes.
+- **An object given to a call with side effects is forgotten** (2026-11-26). An object passed
+  to a function or a method that may change it comes back with what the flow knew of it
+  forgotten, as PHPStan forgets it. Until then the checker forgot `$this`'s members after a
+  method call on it and the method-call paths under an argument, and kept an argument's
+  properties: after `$o->s = 'x'; mutate($o);` a comparison of `$o->s` with `'y'` was `P2305`,
+  "always false", and after `if ($o->ref !== null) { log($o); }` the property was still no
+  `null`, where PHPStan reports its use.
+  - *A callee has side effects* where PHPStan says so: a function or method declared or
+    documented to return `void`; one tagged `@phpstan-impure` or `@impure`, and not Psalm's
+    `@psalm-impure`, which PHPStan does not read; and a function or method of
+    PHP's own that PHPStan lists with side effects though it returns a value
+    (`get_object_vars()`, `array_push()`, `DateTime::modify()`), embedded as
+    `stdlib/sideeffects.txt` from PHPStan's `functionMetadata.php`. A callee that returns a
+    value and has no tag forgets nothing, nor does a constructor, a method returning `$this`
+    or `static` (a fluent setter), a closure or callable held in a variable, or a first-class
+    callable.
+  - *Forgotten* is everything under the argument: its properties, the paths under them, its
+    offsets and the method calls on it. `$this` given also forgets the static properties
+    read through `self`, `static` and `parent`.
+  - *Kept* are the argument's own type and nullability, its readonly properties, and the
+    paths beside it: `consumeItem($o->item)` forgets `$o->item->name` and keeps `$o->state`.
+    An argument passed by reference, spread or held in an array forgets nothing this way,
+    and an alias of the object is not followed, as PHPStan follows none.
+  - *Where the checker differs*: a closure whose `use ($o)` body writes a property, then
+    called, forgets in PHPStan and not here; a static property of the own class reached by
+    its class name is kept when `$this` is given, where PHPStan forgets it; a readonly
+    property deeper than the argument, and an argument of a class the checker does not know,
+    are forgotten where PHPStan keeps them.
+  The corpus cases are in `call-invalidation.phn`. None of the dogfood trees uses a narrowed
+  property after handing its object to a `void` callee.
 - **A function's body is held to its `@param-out` types** (2026-11-26; `P2213`). A by-reference
   parameter documented `@param-out T` is held to `T` inside its own function or method, as
   PHPStan holds it (`paramOut.type`); until then the checker read the tag at a call alone, as
@@ -1497,6 +2174,9 @@ turned it into a test.
     becoming an array of `int<0, max>` keys. A write into a value of a type parameter bounded
     by an array leaves the array written (`generics.md` §3.2), so an append to a `T of
     list<int>` documented `@param-out T` is reported: the tag to write is the bound.
+    The variable of a `catch` that is reached is a write as well. A variadic parameter is
+    held by the values of the array it holds, since its type describes one argument; where
+    it holds anything but an array its references are gone, and nothing is held.
   - *Where the body ends*, a parameter that may still hold the value it was passed must hold a
     `T`. The places are PHPStan's: the last statement, or, when that is an `if`, the last
     statement of each branch, and the `if` itself when it has no `else`. A statement after
@@ -1549,26 +2229,85 @@ turned it into a test.
     leaves the values the closure leaves where it returns, ends or stops, as PHPStan gathers
     them: a throw inside a `try` is no such place, and each is taken after the `finally`
     blocks it leaves through.
+  - *One that prefers a reference* (2026-11-27; `P2112`) is by reference for a variable and
+    by value for anything else. php-src's stub tags both parameters of `array_multisort()`
+    `@prefer-ref`: PHP passes a variable by reference and any other argument, a constant, a
+    literal or a call's result, by value and without a notice, which is how the function
+    takes its arrays and, between them, the sort orders and flags. The checker read the
+    parameters as by reference alone, and `array_multisort($data, SORT_DESC, $rows)` was
+    `P2112`. The tag is read into the parameter. An argument bound to such a parameter goes by
+    reference where it is a variable, a property, a static property or an offset outside a
+    nullsafe chain, and by value otherwise; the left side of `|>` is a value there, which PHP
+    passes without the `Error` a parameter by reference alone raises. A value is held to the
+    parameter's type, as PHPStan holds every argument of `array_multisort()`, whose function
+    map has the parameters by value: `array_multisort($data, 'desc')` is `P2103`. A variable
+    keeps its type after the call, as before. The closure that `array_multisort(...)` makes
+    keeps the parameters as PHP declares them, so a call of it takes a value too. `extract()`
+    is the other function with such a parameter; FFI's static methods prefer a reference for
+    parameters declared by value, which changes nothing for them. A parameter by reference
+    alone, `sort()`'s, still needs a variable. The corpus file is `prefer-ref.phn`.
+  - *Through a closure* (2026-11-27), a call leaves what PHPStan reads from the closure's
+    parameter alone, since a closure has no reflection of its callee to PHPStan. A call of a
+    closure value retyped a variable passed by reference to the parameter's declared type:
+    after `$sort = sort(...); $sort($xs);` a `list<int>` was an `array<int>`, and a later use
+    a false `P2103`. The parameters of a closure's type now carry what PHPStan reads from
+    them. A by-reference parameter of PHP's own that reads its argument, as PHPStan's function
+    map has it (a sort, `end()`, `array_splice()`), leaves the argument as it was, where a
+    direct call of the function leaves what it always did; `Closure::fromCallable('sort')` is
+    read as `sort(...)` is. One made from a declaration documented `@param-out` leaves the
+    tag's type, so a use that wants the type from before the call is reported, as PHPStan
+    reports it. Any other keeps what a call of the closure left before, the parameter's type,
+    where PHPStan leaves `mixed`: the checker is the more lenient on a later use. It is left
+    so because PHPStan types the operands of an expression in the scope from before it, so
+    that `$f($o) . $o` reads the old `$o`, and a `mixed` written back would be reported
+    there, where PHPStan passes. A tag that names a type parameter of the callee is left so
+    too. In a message a union is written with each spelling once, so that two closures of
+    one signature that differ only in what a by-reference parameter leaves are not printed
+    twice. The corpus file is `callable-by-reference.phn`.
   - *What `preg_match()` writes* is a list where the pattern is known at the call and names
-    no group, under flags known there: PHP numbers the groups without a gap. A named group,
-    a backtracking verb that carries a name, which adds the key `'MARK'`, and a pattern the
-    checker cannot read as PHP will (an escape PHP decodes in a double-quoted string) keep
-    the keys `int|string`. PHPStan reads the pattern into a shape, group by group; the
+    no group, under flags known there: PHP numbers the groups without a gap. A named group
+    and a backtracking verb that carries a name, which adds the key `'MARK'`, keep the keys
+    `int|string`. Until 2026-11-27 so did a pattern that might hold an escape the checker
+    had not decoded, and a constant's backreference, `'/(\d)\1/'`, was taken for one; the
+    pattern is now the value PHP gives the literal ("A string literal's type holds the value
+    PHP gives it", above), and that guard is gone.
+    PHPStan reads the pattern into a shape, group by group; the
     checker does not, so under `PREG_UNMATCHED_AS_NULL` every value may be null where
     PHPStan knows which groups are optional: stricter there, never more lenient.
   The corpus file is `param-out-php-writers.phn`. One finding came to the dogfood trees with
   it, a `(string)` cast of what `openssl_pkey_export()` wrote, which is `mixed` to PHPStan
   too.
+- **A by-reference parameter is held to its declared type** (2026-11-27; `P2214`). A
+  by-reference parameter that no `@param-out` documents is held, inside its own function or
+  method, to its own type: the declaration as the docblock refines it. PHPStan holds it so
+  (`parameterByRef.type`), with the tip to add a `@param-out`. Until then
+  `function f(int &$n): void { $n = 'x'; }` passed, and its callers read an int where the
+  function had written a string.
+  - *The writes are `P2213`'s*, handed over the same way, and the finding names the declared
+    type, the type written and the two remedies: a value of the type, or a `@param-out` that
+    says what the parameter holds afterwards. A value is held as strictly as a tag holds it:
+    PHPStan's benevolent `(int|float)`, what a division of two ints gives, is no `int`
+    there.
+  - *Not held*: where the body ends, which PHPStan holds to a tag alone; a closure or an
+    arrow function; an untyped parameter and one declared `mixed`.
+  - *A read of a held parameter is not widened while it holds a value of its type.* Every
+    read of a reference loses its literals and ranges, since another holder may have written
+    it, and PHPStan widens nothing. A parameter held to a type, by its declaration or by a
+    `@param-out`, is read as what the flow says it holds, where that is of its declared type
+    and widening would leave it; so is a closure's by-reference use of one. A set declared
+    `array<string, true>` and written
+    `$seen[$key] = true` stays one, and the literals of a shape stay. Otherwise the read is
+    widened as before: the parameter was written another type, which that write was reported
+    for.
+  - *False findings that come with it*, held in the parity run's table until their cause is
+    mended. Arithmetic on a parameter declared a range, `$count++` or `$count = $count + 1`
+    on an `int<0, max>`: the lattice's arithmetic on a range is `int`, where PHPStan computes
+    the range (§10). And the second write under a variable key on a list of shapes, the
+    first having left an array of int keys where PHPStan keeps the list.
+  The corpus file is `by-ref-parameter-type.phn`, each case held to PHPStan in both
+  directions. The dogfood trees report what they did.
 
 ## 10. Open questions
-
-- **An object passed to a call keeps what was known of its properties** (2026-11-26).
-  After `$o->s = 'x'; mutate($o);` the checker still has `$o->s` as `'x'`, and
-  `$o->s === 'y'` is `P2305`, "always false", though `mutate()` may have written it; PHPStan
-  forgets the properties of an argument, as it forgets `$this`'s after a method call, which
-  the checker does too. A false finding in ordinary code, and since a type test of a written
-  property reports nothing (§9, "A division and a power …"), also a leniency: `is_string($o->s)`
-  after such a call is reported by PHPStan and not here.
 
 - **Which findings are extra checks** (roadmap D33). The inventory was what the parity run
   found as the lines the checker flags and PHPStan does not; each is now a language rule by
@@ -1621,9 +2360,17 @@ turned it into a test.
   users' properties are the trait's, and held to a user's tag that one reading reported code
   PHPStan passes (`$out = clone $this` under a user's `@param-out Copyable`). A tag that
   names a template of the parent's method reads `mixed` at a call through the override,
-  where PHPStan reads the argument's type. And a by-reference parameter without a tag is not
-  held to its declared type (`parameterByRef.type`).
+  where PHPStan reads the argument's type.
 
+- **A line that throws whenever it runs: decided, and not built** (2026-11-27). §9 takes a
+  finding about such a line out of a comment's reach, as an extra check. Until it is built a
+  comment silences `P2016`, `P2010`, `P2112` and `P2114` like any finding. The build marks
+  the members §9 lists, adds the test that runs each mark of the corpus under php, the third
+  wording of `P4015`, and the switch's reading. It comes after `array_multisort()` and the
+  other functions whose parameters are by reference only where they can be are read as PHP
+  reads them, so that no mark stands on a false `P2114` or `P2112`. Open beside it: which
+  other findings are members (too few arguments to a known function; `new` of an abstract
+  class, an interface or an enum), each to be weighed for a valid program that writes it.
 - **A narrowed type parameter: decided, and not built** (2026-11-20; rewritten 2026-11-26).
   §9, "A narrowed type parameter is the parameter still", says which test keeps the parameter
   and in which of three forms (`T`, `T of int`, `T&Row`), so what was asked here is answered.
@@ -1698,6 +2445,15 @@ turned it into a test.
 - **Constant evaluation**: `const A = B::C + 1` — the checker evaluates literal arithmetic over
   int/float/string/bool/null and arrays; anything else types as the declared type. Enough for
   enum backing values and most constant tables.
+- **Arithmetic on an int range** (2026-11-27). The lattice computes with a value it knows and
+  with no range: a literal stepped is the next one, while a range stepped, or added to, is a
+  plain `int`, where PHPStan computes the range (`int<0, 5>` stepped is `int<1, 6>`). The
+  result is too wide, which is wrong in both directions. A value held to a declared range
+  after such a step is reported where PHPStan passes it, a false finding:
+  `$count++; return $count;` under `@param non-negative-int $count` for a `non-negative-int`
+  return is `P2202`. And a test the computed range would decide is passed where PHPStan
+  reports it (§9, "Docblock types are not certain"). A decision of §9 that meets this says
+  so and refers here. Open until the lattice computes with ranges.
 - **`@internal`, `@deprecated`**: parsed and stored; reporting deprecated calls is a warning behind
   `--deprecations` (default on in `check`, off in `build`).
 - **Speed**: parsing all of `vendor/` for a Symfony project is ~5–10k files; the loaders are lazy
@@ -1787,11 +2543,6 @@ turned it into a test.
     meets in PHPStan (`T of string&numeric-string`), no `T` in `Box<T>`. The checker narrows
     nothing by them and has the whole `T` in an invariant position: more lenient there, and
     nowhere else.
-  - *The false branch of `@phpstan-assert-if-true`.* PHPStan 2.3.4 takes the asserted type
-    away where the call answers false; the checker narrows that branch only where a tag
-    names it (`-if-false`). After `if (isInt($a)) { return $a; }` under `T of list<int>|int`
-    an append is still `P2302`: a false finding, and one a plain `list<int>|int` draws as
-    well, as `P2202` where the list is returned.
   - *A subtracted type.* The lattice has no `mixed` without `int`, no `Animal` without
     `Dog`, no `Suit` without a case under a parameter's bound, so what such a test takes
     away leaves `T` whole. Nothing is refused for it.
