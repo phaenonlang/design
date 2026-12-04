@@ -841,6 +841,85 @@ turned it into a test.
     (`IsSubclassOfFunctionTypeSpecifyingExtension`): `$allow_string` defaults to true there and
     to false for `is_a()`, so a string it answers true for is `class-string<Foo>`. Read as
     `is_a()`, the string narrowed to `never`, and an array keyed by it held nothing.
+- **`is_callable()` meets a string or an array as PHPStan does** (2026-11-27; `P2402`). The
+  lattice met a string, an array, a shape and an iterable with `callable` as types of different
+  kinds, which is `never`: `is_callable($handler)` on a `string` was "always false", and the
+  code it guarded went unchecked. A string may name a function and an array may be
+  `[$object, 'method']`, so the meet is now PHPStan's. The code in such a branch is checked
+  from now on, and what it holds may be reported where nothing was before.
+  - *What the true branch holds.* A string is a `callable-string` the test proved, never empty
+    and never a number. A `class-string` is that `class-string` marked a callable, as PHPStan
+    has `callable&class-string`: only the test sets the mark, and it goes with the class the
+    string names. `array<K, V>` is the array form of a callable, a list of an object or a
+    string and of a string, each entry met with `V`, and nothing where `V` holds no string. A
+    shape whose keys are 0 and 1 is that list, marked callable, and any other shape nothing.
+    An iterable is the array form or a `Traversable` that is callable. An object of a class
+    final by its keyword and without `__invoke()` is no callable, and a case of an enum with
+    `__invoke()` is one; a class marked `@final` in its docblock may have a subclass that is
+    callable, as PHPStan has it. A `Closure` is no iterable, string or array.
+  - *Where a form is taken.* A `callable-string` is taken where a callable of any signature is
+    expected, and so is a `class-string` the test proved, which is taken for a
+    `callable-string` too; none of them where a `Closure` is. A `class-string` no test proved
+    is not taken where a `callable-string` is expected, which PHPStan refuses as well. A
+    two-entry list is still taken where a callable is expected.
+  - *What a docblock's `callable-string` proves* is nothing to a comparison, through a join
+    too, as PHPStan does not take the docblock as certain ("Docblock types are not certain",
+    above); one that `is_callable()` proved is never `''` and never a number.
+  - *The false branch* keeps a two-entry list unless it is known to be a callable: the method
+    a literal names exists on the object's class, or the class's name answers as the next
+    item says. A method a final class lacks, with no magic method to answer for it, makes the
+    test always false, a class final by its docblock included, as PHPStan's
+    `ObjectType::hasMethod()` has it. A test is always true only where its false branch is
+    left with nothing, and an array of an object written in the call, `is_callable([$o,
+    'm'])`, is never always true, as PHPStan reads that one as a test of the method.
+  - *An array that names a class's method* (2026-11-28, 2026-12-04), the class written as a
+    literal, `self::class`, `static::class`, `$this::class` or held as a `class-string<C>`,
+    is answered as PHP answers it (`zend_is_callable_check_class()`), by the scope the test
+    is made in. A static method that is not abstract is a callable from anywhere, through a
+    `class-string` too. An abstract static one is none by the class's own name, which PHP
+    cannot call, and a callable by `static::class` in a body with `$this`, which names an
+    object's class. A method that is not static is a callable in a body with `$this`, by the
+    name of the body's class or of a class it extends, since PHP binds it `$this` there; it is
+    none in a body without `$this` and by an unrelated class's name, and uncertain by a
+    `class-string` that may name a subclass. A method the class lacks is a callable where PHP
+    calls a magic method for it: `__call()` for an object, and for the class's name in a body
+    with `$this` that runs in the class named or in a subclass of it, and `__callStatic()` for
+    the class's name; a subclass inherits both, so that holds of a class that is not final. A
+    union of method names is a callable where each is one, none where none is, and uncertain
+    otherwise. A `class-string` decides no test false: `class-string<C>` comes from a docblock
+    as a rule, and a finding drawn from it alone would be one PHPStan does not make. In a
+    trait's body the test is answered in the scope of each class that uses the trait ("A trait
+    sees its users") and decided where every one answers alike; where one user lacks the
+    method it is uncertain, and a trait no class uses decides nothing.
+  - *`$f(...)`* of a callable is a `Closure` with the callable's signature; of a string or an
+    array that names a function or a method the checker knows, a `Closure` with that one's
+    signature, the receiver's type arguments applied; of a `'Class::method'` string that names
+    a method that is not static, or of another callable-string or callable array, a `Closure`.
+    It was typed as `$f` itself, so returning it where a `Closure` is declared was `P2202`.
+  - *Where the checker differs*, each place named in the parity run's lists. In four it says
+    what PHP does, and PHPStan's claim is untrue of PHP. `is_callable([$m, 'anything'])` on a
+    class that lacks the method and has `__call()`, and `[C::class, 'anything']` on one with
+    `__callStatic()`, are always true, where PHPStan, which counts neither, has the test
+    always false of a final class. `[self::class, 'm']` of a method that is not static, in a
+    body with `$this`, is always true, where PHPStan has it always false. An abstract static
+    method by `static::class` in a static body is left uncertain, where PHPStan has it always
+    true though the body may run through the abstract class. And `[self::class, $b ? 'make' :
+    'inst']` in a static body, one name static and one not, is left uncertain, where PHPStan
+    has it always true. It is more lenient than PHPStan in two. A method that is not static,
+    named through a `class-string` or an object's class from outside any object, is left
+    uncertain by the rule on class-strings, where PHPStan has the test always false. And a
+    `callable-string` a test proved is taken where a `non-falsy-string` is expected, which the
+    checker reads as a `non-empty-string`, where PHPStan refuses it: `'0'` names no function.
+    It reports one kind of line PHPStan passes: a `callable-string` a docblock declares is not
+    taken where a `non-empty-string` is expected, as before the rule, since the lattice holds
+    no non-emptiness of one it was not shown, so that the docblock decides no comparison.
+    Two things are shared with PHPStan and untrue of PHP. Visibility is not asked: a private
+    or protected method named from a scope that cannot reach it is taken for a callable,
+    which PHPStan refuses only of a private method that is not static. And
+    `is_callable($s, true)`, the check of syntax alone, is taken as proof, as the
+    three-argument form is.
+  The corpus file is `is-callable.phn`, each case held to PHPStan in both directions. The six
+  dogfood trees report what they did.
 - **Type tests are PHP's own** (2026-11-09, roadmap D26, `generics.md` §11.5). With `is` and `as`
   gone, the predicates of §3.4 are the only type tests, and the checker narrows through them as
   PHPStan does. A guard of the programmer's own is a function or method with `@phpstan-assert`,
@@ -1448,8 +1527,9 @@ turned it into a test.
   - *Built in this order.* The rule on writes comes first: without it a narrowed value that
     is written stays `T`, and `return $a` after the write would pass where PHPStan reports
     it. The meet of `string` with `callable` is mended before the rest, since a bound is
-    narrowed by the lattice's own meet and that one is `never` today (`is_callable($s)` on a
-    string is `P2402`, "always false"). Then the forms, with nothing producing them; what is
+    narrowed by the lattice's own meet and that one was `never` (`is_callable($s)` on a
+    string was `P2402`, "always false") until 2026-11-27 ("`is_callable()` meets a string or
+    an array as PHPStan does", above). Then the forms, with nothing producing them; what is
     taken away; what is met; the refinements, the readers of a bound, and `class-string<T>`.
     The corpus files are `narrowed-params.phn` (bounds, tests, and the places that hold a
     value to `T`), `narrowed-params-joins.phn` and `narrowed-params-writes.phn`, each branch
