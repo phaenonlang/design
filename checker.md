@@ -2224,6 +2224,69 @@ turned it into a test.
     are forgotten where PHPStan keeps them.
   The corpus cases are in `call-invalidation.phn`. None of the dogfood trees uses a narrowed
   property after handing its object to a `void` callee.
+- **A method that writes a property takes its certainty** (2026-12-05; `P2305`, `P2402`,
+  `P2306`, `P2212`). A call of a method that returns a value was read as writing nothing of
+  its object, as PHPStan reads it, forgetting `$this` after a `void` or impure callee alone
+  (above), so a test of a property the method writes was decided by what was assigned before
+  the call. Symfony Yaml's `Parser` sets `$this->currentLineNb = -1` and loops on
+  `while ($this->moveToNextLine())`, a method that steps the property and returns a `bool`;
+  `if (0 === $this->currentLineNb)` in the loop was `P2305`, "always false", in PHPStan as
+  well. Routing's `UrlMatcher`, DependencyInjection's `InlineServiceDefinitionsPass` and
+  HttpFoundation's `StrictSessionHandler` drew the same claim of a property that a method
+  they call fills or clears. A call of a method on the same object or class now takes away
+  what the flow had decided of each property the method writes, as far as its writes can
+  change it.
+  - *The calls* are `$this->m()`, `$this?->m()`, `self::m()`, `static::m()` and
+    `parent::m()`, resolved to a method as the checker resolves the call, and a call whose
+    result an earlier test remembers (`if (!$this->next()) { return; } … while
+    ($this->next())`), which runs all the same.
+  - *A write* is one of the method's body to a property of `$this` or to a static property:
+    `=`, a compound assignment, `++` and `--`, a destructuring, a `foreach` target, a write at
+    an offset or to a property under it, `unset()`, a reference taken (`&$this->p`), and the
+    property given to a parameter taken by reference, of PHP's functions and the project's,
+    of a constructor, of a static method named on its class, of a method called on `$this`,
+    `self`, `static` or `parent`. A static property and a private one are the declaring
+    class's, any other is known by its name: a parent's private `$x` is not the child's.
+  - *Through calls* a method writes what the methods it calls on `$this`, `self`, `static`
+    or `parent` write, read in the class the call runs for: `$this->hook()` in a parent's
+    method is the subclass's `hook()`, and a private method called in the class that
+    declares it is that class's. A trait's method is read in each class that uses it, and so
+    is a call in a trait's body. Methods that call each other are read together, a strongly
+    connected component at a time, so that what a method writes does not depend on the order
+    of the methods, the classes or the files. A method's summary, one per class it is read
+    in, holds each property and how far the method writes it; it holds no object paths, no
+    parameters' properties and no aliases.
+  - *A generator method writes nothing at the call*: its body runs when it is iterated.
+  - *Taken away*, of every path under a property written, are PHP's narrowed type, which
+    joins the type the declaration gives ("A test narrows the type PHP guarantees", above),
+    and what a test of its truthiness found ("What a test of truthiness found is kept",
+    above); of the property itself, the same where the method writes the property itself.
+    *Kept* are the type the checker reads the value as and everything remembered elsewhere:
+    variables, conditions remembered in a variable, other properties, the remembered result
+    of a call. The call takes certainty, never the type that is read. A diagnostic that
+    calls a test impossible needs PHP's type to agree ("Docblock types are not certain",
+    above), so taking that type away is enough to leave the test open; a type widened to the
+    declaration at each call reports a `possibly null` where nothing wrote null, and a
+    condition remembered in a variable, dropped, changes the types read wherever the
+    variable is tested.
+  - *A write under the property leaves what it cannot change.* A write at a key, an append
+    and a write to a member of the object it holds keep the object the one it was, so
+    `=== null` stays decided, and an array that was not empty not empty. The array stays a
+    list where only appends and `sort()`, `rsort()`, `usort()`, `shuffle()`, `array_push()`,
+    `array_unshift()` and `array_walk()` write it; `asort()`, `ksort()` and their kin keep it
+    not empty only, each checked with php on a list, a map and the empty array. An `unset()`
+    under the property keeps the object and not the non-emptiness.
+  - *A `@var` tag* on a value read from the property after the call is held to what the call
+    left of its PHP type (`P2212`), and the finding names that type: after
+    `$this->x = 0; $this->setX();`, `/** @var string $b */ $b = $this->x;` is "not a subtype
+    of the assigned int", where it named `0` before.
+  - *A method the checker does not know* is read as writing nothing, as before. What else is
+    not followed, and the true claims the rule gives up, are in §10 ("What a call on its own
+    object does not follow").
+  PHPStan decides such a test by what it knew before the call; the parity run's allow-list
+  names those lines with the reason. The corpus file is `method-writes-take-certainty.phn`,
+  each case both ways. Seven false findings of the Symfony libraries above are gone, and the
+  dogfood trees report what they did.
 - **A function's body is held to its `@param-out` types** (2026-11-26; `P2213`). A by-reference
   parameter documented `@param-out T` is held to `T` inside its own function or method, as
   PHPStan holds it (`paramOut.type`); until then the checker read the tag at a call alone, as
@@ -2510,6 +2573,45 @@ turned it into a test.
   for another reason, that the list is lost, and goes on reporting it after the second
   write, which PHPStan passes. Following PHPStan there needs the offsets above known
   first, or the created array is reported in every loop that `count()` bounds.
+- **What a call on its own object does not follow** (2026-12-05, §9, "A method that writes a
+  property takes its certainty"). These calls are read as writing nothing, as before the
+  rule, and a claim after them stands:
+  - a method of another object (`$other->fill()`), also one that is `$this` under another
+    name (`$self = $this`);
+  - a static call that names the class (`Parser::reset()`), a first-class callable,
+    `$this->$name()`, `call_user_func([$this, 'm'])`;
+  - a closure or an arrow function, also one the method creates and runs; a generator's
+    body, also where the generator is iterated after the call;
+  - an abstract method, an interface's, a library's, and a method the checker does not
+    resolve;
+  - the objects under a property that a method changes through a call (`$this->p->clear()`),
+    a property named by a value (`$this->{$n} = 5`), `extract()`, and a method's result
+    remembered as a path (`$this->getName()`).
+
+  The rule gives up true claims, which PHPStan makes and php bears out, where the method
+  writes the property but the write keeps what was decided. None is met in the libraries
+  turned into Phaenon trees or in the dogfood trees:
+  - the method writes the property itself with a value of the type a test found, or with
+    the value it held: `$this->p = new Foo()` after `instanceof Foo`, `$this->x = 0` over 0;
+  - the write is not on the way the call takes: after a `return`, under `if (false)`, under
+    a flag the call passes as false, or on a branch from which the test after the call is
+    not reached;
+  - the call is resolved where the method is declared, and an override that does not write
+    runs: an abstract parent's `run()` calls `$this->hook()`, the parent's own `hook()`
+    writes, and the only subclass overrides it without writing.
+
+  Two places give the certainty back, as they did before the rule. A later comparison with
+  a value the property's type cannot hold, or with the value it held before
+  (`$this->s === null` of a string, `$this->n === 0` after `$this->n = 0`), forgets the PHP
+  type the call left and reads the property as its type again. And a join keeps a PHP type
+  only where every way into it has one, so a call on one branch of an `if` changes nothing
+  after it for a property no write or test before gave a PHP type of its own; a property
+  assigned before the `if` has one. Where the rule makes a branch reachable that was taken
+  for dead, the types read in it are the narrow ones that were read there before.
+
+  Three other routes by which a write goes unseen are open, with no rule decided: a closure
+  that holds a variable by reference, a reference to an offset or a property, and another
+  name of the same object.
 - **What an included file does to the scope** (2026-11-17, roadmap D32). `include` and `require`
   inside a function run the file in the function's scope: it reads and may write the local
   variables. The checker types the function as if the statement touched none of them, so what
