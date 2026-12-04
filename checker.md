@@ -1034,7 +1034,7 @@ turned it into a test.
   names; `array_map` over several arrays gives its callback one value of each; `array_filter`
   keeps what its callback's condition (or a predicate such as `is_string(...)`) narrows to.
   **Narrowing:** `is_string($data[$field] ?? null)` with `$field` one of a few literals narrows
-  each offset (since 2026-11-27 the offset as written alone: "An offset a shape might lack",
+  each offset (by its own type since 2026-12-04: "An offset a shape might lack",
   below); destructuring reads narrowed offsets; a method or static call with constant or
   variable arguments is a path (`assertNotNull($e->last(X::class))`), `$events[$i]` too, dropped
   when the variable is assigned; `assertTrue($cond)` applies the condition; a `/** @var */`
@@ -1726,46 +1726,42 @@ turned it into a test.
     and `$r[array_key_first($r)]` on a variable that cannot be empty. A variable holding
     `array_keys()` is not followed, nor an assignment a condition compares with null, as
     PHPStan follows neither. `array_key_exists($k, $r)` with such a key says the array has
-    one of the keys, and `isset($r[$k])` narrows the offset as written (until 2026-11-27
-    each literal's as well: below).
-  - *A test of an offset a variable names narrows that offset alone* (2026-11-27). A test of
-    `$row[$field]`, with `$field` one of a few literal keys, wrote the narrowed union into
-    every offset `$field` may name: in
+    one of the keys, and `isset($r[$k])` narrows the offset as written as well as each
+    literal's (each by its own type since 2026-12-04: below).
+  - *A test of an offset a variable names narrows each offset by its own type* (2026-12-04).
+    A test of `$row[$field]`, with `$field` one of a few literal keys, gave every offset
+    `$field` may name what the test leaves of the union of their types: in
     `foreach (['name', 'age'] as $field) { if ($row[$field] === null) … }` the string under
-    `name` became `int|string`, and `return $row['name']` after the loop was a false `P2202`.
-    PHPStan narrows the expression as written: which of the offsets was tested is not known,
-    and each holds what it held. The test narrows `$row[$field]` alone, and where `$field` is
-    one literal, the one offset it names, as if written.
+    `name` became `int|string`, the `int` taken from `age`, and `return $row['name']` after
+    the loop was a false `P2202`. PHPStan, which runs a `foreach` over a few literals once for
+    each of them, has `string` and `int` there. Each offset the key may name is narrowed by
+    what the test leaves of its own type: the offset's type met with what the test leaves of
+    the union, so that past the guard `name` is a `string` and `age` an `int`. The offset as
+    written, `$row[$field]`, is narrowed as before, and a key that is one literal narrows its
+    one offset, as if written. This holds for every test that narrows a path (`=== null`,
+    `!== null`, `isset()`, `empty()`, truthiness, `is_*()`, `instanceof`, comparisons,
+    `in_array()`, `??`) and every holder of one: a variable, a property, a static property,
+    an offset of an offset.
 
-    Where a `foreach` over a list of literal keys ends, PHPStan, which runs such a loop once
-    for each of them, has each offset narrowed as the test narrowed it, and so does the
-    checker: what the test leaves of each offset is kept under a mark of its own, which a
-    write under the array drops and a join keeps only where every way to it made the test,
-    and which a test made before the loop does not leave. A guard that throws keeps
-    `$row['name']` a string after the loop; one that continues leaves it as it was. A key the
-    lattice holds as a short range of ints, `[0, 1]`'s `int<0, 1>`, is read there as the
-    literals in it.
+    Three cases keep the union's result, each offset getting what the test leaves of the
+    union. Where that result, or the offset's own type, is `mixed`, holds `mixed` or mentions
+    a type parameter, the test took nothing from it (no `null` from `mixed`), and the meet
+    would keep in the offset the `null` the test ruled out. Where the meet is one value
+    (`null`, a literal, an enum case), a later identity test of the offset would make PHP's
+    type of it that value and decide the tests after it, where the union's result decides
+    none. And where the meet is empty (`is_string()` of an `int|null`), the offset's
+    documented type has no value the test lets through, and the value that got past it is
+    not one the docblock describes.
 
-    A way out through `break` leaves the loop in an iteration that tested its own key and
-    those before it. Where nothing wrote `$field` since the iteration began, it holds that
-    iteration's key, so the earliest key its type at the `break` admits, however a test
-    narrowed it (`===`, `!==` in the other branch, `||`, `&&`, `in_array()`), is the earliest
-    iteration the `break` is taken in, and the offsets of the keys up to it are narrowed.
-    Where `$field` was written on the way, by an assignment, a step, an `unset()` or a
-    by-reference argument, or its type admits the first key, the first key's offset alone
-    is. `==` narrows the variable there as `===` does where it compares as `===` does:
-    strings that are not numeric, or ints.
-
-    Two differences stay, and the parity run's lists name their lines. After a `break` under
-    `in_array($field, ['b'], true)` the offset of `'b'` is narrowed, where PHPStan, which
-    does not decide `in_array()` in each key's run, takes the `break` in any and reports the
-    offset: more lenient than PHPStan and sound, since `$field`, unwritten since the
-    iteration began, is `'b'` there, and `$row['b']` was tested on the way. And where the
-    `break` follows a test of a copy of the key
-    (`$copy = $field; if ($copy === 'c') { break; }`) or a by-reference argument of the key,
-    the first key's offset alone is narrowed, where PHPStan narrows those of the keys up to
-    the one whose iteration takes the `break`: a false finding on a later key's offset after
-    the loop. The cases are in `inference.phn`.
+    Every offset the key may name is taken as tested, which is what lets the ordinary
+    validation loop pass: the iteration that made the test is not followed. This is the
+    lenient reading. A read of an offset the key need not have named passes with it, where
+    PHPStan reports it and PHP gets `null`, as it passed before wherever the offsets had one
+    type; following the loop key by key is open (§10). A read in the loop's body under a test
+    of the key, `if ($field === 'email') { … $row['email'] … }` past the guard, passes, where
+    PHPStan reports it and PHP never reaches it with `null`. The cases are in
+    `offset-tested-keys.phn`, held to PHPStan in both directions; the parity run's allow-list
+    names the lines PHPStan reports and the checker passes.
   - *A change takes out of a remembered test what it makes stale, and no more* (2026-11-17).
     `$ok = isset($a['k']) && $x !== null;` followed by `sort($a)`, `$a['j'] = 5`,
     `unset($a['j'])` or `unset($a)` dropped everything `$ok` implied, so `$x->m()` under
@@ -2483,6 +2479,25 @@ turned it into a test.
   here. The write through a reference between two variables is seen since 2026-11-17 (§9);
   one through a reference to an offset, or through a closure's `use (&$a)`, is not, by PHPStan
   either.*
+- **An offset under a key of several literals is taken as tested** (2026-12-04, §9, "A test of
+  an offset a variable names narrows each offset by its own type"). After a test of
+  `$row[$field]`, every offset `$field` may name reads as tested. PHPStan narrows the
+  expression as written and runs a `foreach` over a few literals once for each of them, so it
+  reports reads the checker passes, and PHP gets `null` in each: under a key that is no loop's
+  variable (a parameter typed `'name'|'age'`, a ternary); in the loop's body, of a later key's
+  offset past the test, or of any offset past a test whose other way goes on through a
+  `continue` or an `else` that does not leave; and after a `break` taken before the last key.
+  A read of a value written through a reference before the loop (a `foreach` by reference
+  over the array, a reference to the offset) passes as well, as in PHPStan, which does not
+  follow the write. Reporting them takes following the loop key by key, each claim held to
+  PHP and not to PHPStan's run, which reports a read under a test of the key that PHP never
+  reaches with `null`; it is tracked in phaenonlang/phaenon#165. Three false findings stay
+  beside it, reported where PHPStan passes: an offset whose key also names an entry that is
+  `mixed` or mentions a type parameter, past the guard (`intdiv($row['id'], 2)` is
+  `expects int, mixed given`); the keys of `[0, 1]`, which the lattice holds as `int<0, 1>`,
+  and numeric strings such as `['0', '1']`, which narrow no offset; and a write to another key
+  of the array between the loop and the read (`$row['seen'] = true`), which forgets the
+  narrowing.
 - **A write through an entry of a list** (2026-11-28). Where a test of `count()` proves the
   offset, the list is kept (§9). Two things stay. A loop counter has no range of its own, so
   `$i = 0; while ($i < count($rows)) { $rows[$i]['n'] = 1; $i++; }`, a `for` from 1 and a
