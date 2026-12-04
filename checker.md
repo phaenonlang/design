@@ -575,11 +575,223 @@ turned it into a test.
   `treatPhpDocTypesAsCertain: false`, Tequila's setting everywhere; the parity harness runs
   PHPStan with it. The type flow still uses the refined type: a ternary whose condition the
   refined types decide takes one branch, as in PHPStan.
+  *Since 2026-11-27* that last sentence holds for a type test alone,
+  `$x instanceof Foo ? 1 : 2` under `@param Foo $x`. A ternary on a test of truthiness has the
+  types of both branches, as one on a comparison had, since the branch the refined type would
+  rule out stays reachable (below); PHPStan's type is the one branch there.
+  - *What PHP guarantees a call of its own function returns* (2026-11-27; `P2305`, `P2402`) is
+    its declared type, unerased, and the range PHPStan's function map gives it. The checker
+    took the type it inferred for such a call as certain whenever the function's declared and
+    documented return types agreed, which made certain every result its own reading sharpens
+    from the arguments: `max()` and `min()`, `abs()` of an int, a folded `intdiv()`. So
+    `$n = max(1, $m); if ($n <= 0)` was "always false", and the body after it unreachable,
+    though PHP declares `max()` to return `mixed` and PHPStan decides a comparison by the
+    native types alone. A declared `true` or `false` stays one: `usort(…) === false`,
+    `file_put_contents(…) === true` and `fgets(…) === true` are reported always false, as
+    PHPStan reports them. PHPStan's function map is native to it, and where the overlay
+    documents the declared `int` as a range or the declared `string` as a `class-string`, the
+    map's, that is guaranteed too: `count()` and `strlen()` are `int<0, max>`, and
+    `count($xs) < 0` is reported always false where it passed before; `abs()` is documented
+    `int<0, max>|float` and `get_class()` a `class-string` in the overlay, as the map has
+    them. Other refinements of the overlay, a list, `bytes`, a condition on the arguments,
+    stay the checker's reading, and a function's `@return` range stays a docblock's, which
+    decides nothing. A first-class callable or a partial application of the function is the
+    `Closure` it is. Still more lenient than PHPStan: the map's ranges and refinements that
+    the overlay does not document decide nothing, as before, those of `mb_strlen()`, `ord()`,
+    `time()`, `strpos()` and the like, and `strtoupper()`'s `uppercase-string`. The corpus
+    file is `comparison-of-inferred-range.phn`.
+  - *A test of truthiness asks for the type PHP guarantees* (2026-11-27; `P2402`), as a
+    comparison did. Under `@param int<1, max> $a` over `int $a`, `$a ? 1 : 2` and `if ($a)`
+    were "always true", and so was `if ($xs)` under a documented non-empty list or shape;
+    PHPStan decides the test by the native type, which leaves both open, since a PHP caller
+    may pass 0 or `[]`. The rule holds wherever the test stands, an `if`, a ternary, `!`, an
+    operand of `&&` or `||`, `?:`, a loop's condition, and of a parameter, a property or a
+    method's result. An object, a literal array, a value assigned from a literal and an int
+    a native comparison narrowed decide it as before. The last condition of an `if`/`elseif`
+    chain, an `elseif` with no `else` or one that only throws, is not reported always true,
+    as PHPStan does not report it; the code after the chain is still unreachable where the
+    chain always returns. A ternary, a short ternary or a `match` a branch of which is a
+    value a docblock refines, and an array literal that spreads one, have a PHP type of
+    their own, their branches' or an array. They were certain to the checker, so that
+    `$ys = $c ? $xs : $xs; if ($ys)` and `[...$xs]` of a documented non-empty list were
+    "always true", which PHPStan, whose native type of them is an array, passes.
+  - *A test narrows the type PHP guarantees* (2026-11-27), as PHPStan narrows the native type,
+    beside the type the flow holds. A comparison, a test of truthiness and `in_array()` over
+    a list of values narrow it by the bound and the values as typed: under
+    `@param int<0, max> $a` over `int $a`, `$a > 0` makes PHP's `int` an `int<1, max>`, and
+    `if ($a)` after it stays reported, as PHPStan reports it; under `@param positive-int $a`,
+    the outer test of `if ($a) { if ($a) … }` stays open and the inner one is reported. A
+    property and an offset a docblock refines are narrowed the same way: after
+    `if (!$this->ids) { return; }` with `@var non-empty-list<int>` over `array`,
+    `if ($this->ids)` is reported. The narrowed PHP type is kept as a member of the path, so
+    that a call that may change the object forgets it with the path; what a write and a
+    join make of it is below.
+
+    Every other test that changes what is known of a value's truthiness narrows PHP's type
+    by the type it specifies: `isset()` and `empty()`, `if ($x = …)`, a comparison with `[]`
+    loose or strict on either side, `count()` compared with `===` or ordered,
+    `array_key_exists()`, `is_a()`, `gettype()` and `== null`. `count()` and
+    `array_key_exists()` make a PHP type that is `mixed` what they leave of the documented
+    type, as PHPStan computes the type they specify from it: a `list<int>` an inline `@var`
+    declares is a `non-empty-list<int>` where `count()` is above 0, while a value documented
+    as `mixed` stays `mixed`, `count($m) === 0` leaving it an empty array or a `Countable`,
+    which is truthy. A value loosely unlike the empty array is found truthy only where every
+    member of its types is an array, as PHPStan decides: `0`, `0.0`, `''` and `'0'` are
+    unlike `[]` as well. A strict comparison with a value the documented type cannot hold
+    takes nothing from PHP's type where it fails, `$a !== 0` of a documented `int<1, max>`,
+    as PHPStan specifies nothing there; and `== null` of a value of a type parameter takes
+    the falsy values from PHP's type where it does not hold, not the truthy ones where it
+    holds, as PHPStan does. A verdict PHP's type decides names that type: after `$a !== []`
+    on a documented `list<int>` the message says `non-empty-array`.
+
+    `isset()` and `!empty()` of an offset narrow PHP's type of the variable or the static
+    property holding it, unless its type is plain `mixed` or a type parameter without a
+    bound, as PHPStan's `isset()` does: the holder is an array that has the key, an unsealed
+    shape with that entry, as PHPStan's `hasOffset()` has it, so that an `unset()` of
+    another key leaves it non-empty and one of that key may empty it. A PHP type that is
+    `mixed` becomes an array with the key or an `ArrayAccess`, which is truthy, for a key
+    that is no number; where the key may be a number the value may also be a string, `'0'`
+    among them, and nothing is decided. An instance's property or an offset that holds the
+    offset tested is left as it was, as PHPStan 2.3 leaves its native type. An ordering
+    against an int takes
+    from PHP's type of a variable a docblock refines, beside the ints out of range, the
+    `null`, `false`, `true` and `0.0` that PHP's comparison with that int rules out, as
+    PHPStan's does: `$a > 0` leaves a `bool` `true` and a `?int` an `int<1, max>`, and
+    `$a >= 0` takes none of them. And a callable-string is never falsy, no function being
+    named `''` or `'0'`: `is_string($c)` of a `?callable` decides `$c ? 1 : 2` after it.
+  - *What a test of truthiness found is kept* (2026-11-27). A variable an inline
+    `@var` declares holds what the tag says and nothing PHP guarantees, as PHPStan's native
+    type of it is `mixed`: after `/** @var list<string> $errors */ $errors = [];`,
+    `if ($errors)` is open. PHPStan narrows that `mixed` by the test, to `mixed~falsy`, and so
+    decides the same test again; no type of the lattice spells that, nor a string that is
+    not `'0'`. What a test of truthiness found of a variable or a path, truthy or falsy, is
+    kept instead, beside PHP's type of it, through what PHPStan's narrowed native type goes
+    through, a join, a loop or a write (below); a truthy one only where PHPStan's narrowed
+    native type is truthy, not of a float or an iterable, from which it takes neither `0.0`
+    nor the empty array. `if ($errors) { if ($errors) … }` and, under `@var non-empty-string`
+    over `string`, `if ($this->name) { if ($this->name) … }` decide the inner test, as
+    PHPStan decides it. So a test of truthiness repeated on an unchanged string or `mixed`
+    value is reported now: `if ($s) { echo $s ? 1 : 2; }` is `P2402`.
+
+    Where ways meet, a verdict stays where every way in holds the same one, whether a test
+    found it there or PHP's type of the value written there decides it: after
+    `if (!$xs) { $xs = ['a']; }`, `if ($xs)` is always true, as PHPStan's `mixed~falsy` joined
+    with `array{'a'}` is truthy. A way that wrote a value PHP does not certify, or never
+    tested the variable, leaves the test open. A loop's fixed point compares PHP's type of
+    each variable and what a test found of it, as it compares their types, and what a
+    `finally` block wrote or found holds after the `try`. Nothing is kept of a variable a
+    closure holds by reference, and no verdict is given of a value on a way that cannot
+    run.
+  - *A write gives PHP's type as PHPStan's native type has it* (2026-11-27). An assignment
+    gives a variable, a property, a static one however it is spelled, and an offset with a
+    PHP type of its own the PHP type of the value written: `self::$map = []` makes it empty,
+    `$this->queue[] = 1` non-empty, and the lazy initialisation
+    `if (!self::$names) { self::$names = load(); if (!self::$names) … }` decides nothing, as
+    no value does that a docblock alone calls non-empty. A step and a compound assignment
+    give the result computed on PHP's types of the operands, member by member:
+    `self::$count++` after `!self::$count` is 1, and `''` or `'0'` joined to `'x'` is
+    `'x'|'0x'`. `??=` leaves as it was a value that is not null to PHP, or that a test found
+    truthy. An offset written or appended makes an array, a `null` or a `false` holding it a
+    non-empty array to PHP, and leaves a variable's `mixed` as it was unless a test found it
+    falsy. A destructuring gives a path the PHP type of its element, and `unset()` takes
+    the entry from PHP's type of the array it was in. A `foreach` by reference over a
+    property or an offset forgets what a test found of it. A write into a value of a type
+    parameter that a test narrowed to an array leaves the array, no longer `T` ("A narrowed
+    type parameter is the parameter still", below): the false `P2302` on such a write is
+    gone, and a `return` of the value where `T` is wanted is `P2202` with the line of the
+    write, as PHPStan reports it.
+
+    One of PHP's own array functions leaves in a by-reference argument what it leaves of
+    the argument's PHP type, computed as what it leaves of the refined one ("What PHP's own
+    functions write", below): a sort keeps a non-empty array non-empty, so that
+    `if (self::$names) { sort(self::$names); if (self::$names) … }` decides the inner test;
+    `array_push()` and `array_unshift()` make the array non-empty and with no value write
+    nothing; `array_walk()` keeps an empty array empty. Where PHP's type is the `mixed` of
+    an inline `@var`, the verdict is kept only through a sort that keeps the keys, as
+    PHPStan has it: `asort($xs)` between two tests leaves the second decided, `sort($xs)`
+    does not. `settype()` keeps a verdict where PHP's cast keeps it for every value PHP's
+    type of the argument may hold, by a table taken from `php` over the edge values: a
+    truthy int made a string is a truthy string, while a string made an int decides
+    nothing, `'abc'` being 0.
+  - *Where the checker still differs* (2026-11-29). One finding that the checker made before
+    the rule, and that PHPStan makes, is dropped and **accepted as a known difference**
+    (2026-11-29): after `/** @var list<string> $xs */ $xs = json_decode($json, true);` the
+    inner test of `if ($xs) { settype($xs, 'array'); if ($xs) … }` is open. PHPStan's
+    `SetTypeFunctionTypeSpecifyingExtension` casts the refined type and overwrites the
+    native type with the result, which takes the `@var` type for the truth, as the checker
+    did. Both reported the same way where the value may be an object, as after
+    `json_decode($json)`, which is untrue of PHP: an object without properties made an
+    array is `[]`. The claim is true in the form above only because `json_decode()` returns
+    no object where `$associative` is true, which neither tool knows of the call's PHP
+    type. A verdict is kept through `settype()` where PHP's type of the value bears it out,
+    and no exception is made for that one form; the parity run's list names the line.
+
+    Other claims of PHPStan's that PHP does not bear out are not followed either, and the
+    test after each stays open: `unset($m[$k])` after `isset($m['a'])`, where PHPStan keeps
+    `hasOffset('a')` though `$k` may be `'a'`; `isset($a[0])` on a `T of array|string`, where
+    PHPStan takes `string&hasOffset(0)` for truthy though `isset('0'[0])` holds and `'0'` is
+    falsy; and a variable a closure holds by reference, tested again after the closure ran,
+    which may have emptied it.
+
+    The checker's type is wider in one place, the ternary above. It is stricter, and true,
+    in one: the code after an "always false" that both report is `P2401`, unreachable, where
+    PHPStan says nothing more. And it is more lenient, as before the rule, where the lattice
+    cannot write what PHPStan's native type holds. A range PHP's type was narrowed to is
+    lost at a step, a sum or a product, so that `if ($a > 0) { $a++; if ($a) … }` under
+    `@param int<0, max> $a` is open where PHPStan has it always true (§10, "Arithmetic on an
+    int range"). A string found truthy and joined to another, `$s .= 'x'`, is no longer
+    known truthy. An array found empty and sorted is no longer known empty. And `$n > 0` of
+    a `?int $n` that no docblock refines leaves `if ($n)` open.
+
+    Measured on the 5,832 generated cases built for the rule on narrowed type parameters,
+    920 of the false findings made before are gone, 19 findings are new, each of them
+    PHPStan's too, and none that PHPStan makes is lost.
+  The corpus file is `truthiness-of-a-documented-type.phn`, plain PHP held to PHPStan as
+  written. The six dogfood trees report what they did.
 - **`@var` narrows, never widens** (2026-10-29). Above an assignment, the tag's type must be a
   subtype of what PHP declares for the value (PHPStan's `varTag.nativeType`); a literal value must
   fit the tag instead. Above any other statement, `@var T $x` retypes `$x` for what follows; above
   a `return`, an unnamed `@var T` types the returned value. A `@var` on a promoted constructor
   parameter types the parameter and the property (`phn migrate` lifts it into the declaration).
+  *Since 2026-11-27 (`P2212`)* the tag is held to the value as PHPStan's `VarTagTypeRuleHelper`
+  holds it, in three ways, above an assignment and above a `return` alike. Until then `null`
+  and a named constant, which the parser leaves as names, were values whose PHP type the tag
+  must narrow, so that `/** @var string|null $last */ $last = null;` was reported; any other
+  literal, a class's constant and `new` were held to the tag accepting them, which reported
+  `[]` under `@var non-empty-list<int>`, a shape literal under a tag with a key more and
+  `new Base()` under a narrowing `@var Child`, and passed an enum's case under its enum and a
+  class's constant `[1, 2]` under `list<int>`.
+  - *An array literal, a constant fetch (`null`, `true`, `false`, a named constant) and a
+    scalar written out* only have to share a value with the tag. `[]` is any array. Another
+    array literal is compared entry by entry with a shape, each key of it one the tag has
+    and its value one that may hold the tag's, and with any other array by its keys and its
+    values together, nested arrays the same way: `[1, 'a']` passes under `list<int>`,
+    `['id' => '', 'name' => 0]` does not under `array{id: int, name: string}`, nor
+    `['a' => ['x' => 1]]` under `array<string, list<int>>`. A key of the tag the literal
+    lacks is no difference to PHPStan, so `['a' => 1]` passes under
+    `array{a: int, b: string}`.
+  - *`new`, its type arguments left out, and a class's constant* are held as PHPStan's
+    widening check holds them. An iterable tag over an iterable value must name a class the
+    value may be, one it is, extends or implements, or an interface it may come to
+    implement, and the tag's values must be ones the value's hold: a final collection that
+    implements `IteratorAggregate<int, User>` passes under `@var \IteratorAggregate<int, User>`,
+    the bare `@var \IteratorAggregate`, whose values are `mixed`, does not, nor
+    `@var \ArrayIterator` over `new \ArrayObject()`. A constant scalar only has to share a
+    value with the tag. Anything else, an enum's case among them, must be narrowed by the
+    tag.
+  - *Any other value* is held to its PHP type, which the tag must narrow, as before. For a
+    call of one of PHP's own functions that type is the one PHP guarantees ("Docblock types
+    are not certain", above), its range included, as PHPStan holds the tag: `@var int` over
+    `count()` or `strlen()` and `@var int|float` over `abs()` are reported. A range only the
+    checker infers, where PHP gives the value no type of its own (a ternary, a `match`, an
+    offset of a local array, a docblock's range among them), is no guarantee the tag is held
+    to, nor is a single integer, as before.
+  - *New findings a project will meet*, each as PHPStan reports it: `@var Suit` over
+    `Suit::Hearts`, `@var Base` over `new Child()`, `@var float` over `0`, `@var list<int>`
+    over a class's constant `[1, 2]`, and the tags over `count()`, `strlen()` and `abs()`
+    above.
+  The corpus file is `var-tag-over-null.phn`, plain PHP held to PHPStan in both directions; no
+  difference is known.
 - **Extensions come from `php`** (2026-10-29). The embedded stubs are php-src's; the classes,
   functions and constants of every other extension the local `php` has loaded — ext-mongodb,
   redis, amqp, apcu — are generated from its reflection, once per extension version, PHP version
@@ -1817,6 +2029,15 @@ turned it into a test.
 - **Constant evaluation**: `const A = B::C + 1` — the checker evaluates literal arithmetic over
   int/float/string/bool/null and arrays; anything else types as the declared type. Enough for
   enum backing values and most constant tables.
+- **Arithmetic on an int range** (2026-11-27). The lattice computes with a value it knows and
+  with no range: a literal stepped is the next one, while a range stepped, or added to, is a
+  plain `int`, where PHPStan computes the range (`int<0, 5>` stepped is `int<1, 6>`). The
+  result is too wide, which is wrong in both directions. A value held to a declared range
+  after such a step is reported where PHPStan passes it, a false finding:
+  `$count++; return $count;` under `@param non-negative-int $count` for a `non-negative-int`
+  return is `P2202`. And a test the computed range would decide is passed where PHPStan
+  reports it (§9, "Docblock types are not certain"). A decision of §9 that meets this says
+  so and refers here. Open until the lattice computes with ranges.
 - **`@internal`, `@deprecated`**: parsed and stored; reporting deprecated calls is a warning behind
   `--deprecations` (default on in `check`, off in `build`).
 - **Speed**: parsing all of `vendor/` for a Symfony project is ~5–10k files; the loaders are lazy
