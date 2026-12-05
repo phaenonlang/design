@@ -246,8 +246,8 @@ arguments decide a type parameter and the result is refused.** Item 2 has applie
 the arguments leave `T` open. A `T` that an argument decides is the narrowest type the argument
 allows, generalised as PHPStan generalises it (`checker.md` §9), so that
 `new Box(strtolower($s))` is a `Box<lowercase-string>`, refused where a `Box<string>` is
-declared, `Box<T>` being invariant, as PHPStan refuses it. Nobody wrote `lowercase-string` there; the object is new, nothing else
-holds it, and a `Box<string>` is as true of it.
+declared, `Box<T>` being invariant, as PHPStan refuses it. Nobody wrote `lowercase-string`
+there; the object is new, nothing else holds it, and a `Box<string>` is as true of it.
 
 Where the result, with each type parameter the narrowest the arguments allow, does not fit the
 type the place expects, and fits it with the parameters chosen otherwise within their bounds,
