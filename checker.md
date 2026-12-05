@@ -2439,10 +2439,11 @@ turned it into a test.
   - *For now, never more than PHPStan gives for the same call.* This is a limit of the rule as
     it is built and no principle of the checker: what the checker knows of a value is held to
     `php` alone, and the two mechanisms that make the limit necessary are to be changed at
-    their root (§10, "What the checker knows has no ceiling in PHPStan"). Until then, a type
-    narrower than PHPStan's is taken where PHPStan refuses its own, which makes the checker
-    more lenient than PHPStan there, and inferred as the type argument of a `new` or a
-    generic call it is held invariant, which makes it stricter elsewhere: a call typed
+    their root (roadmap D35; "PHPStan is the output's analyser, and no ceiling on the checker",
+    below). Until then, a type narrower than PHPStan's is taken where PHPStan refuses its
+    own, which makes the checker more lenient than PHPStan there, and inferred as the type
+    argument of a `new` or a generic call it is held invariant, which makes it stricter
+    elsewhere: a call typed
     `non-empty-string` where PHPStan has `string` makes `new Box(…)` of it a
     `Box<non-empty-string>`, refused where a `Box<string>` is declared and PHPStan passes the
     `Box<string>` it infers. Where PHPStan prints a
@@ -2811,6 +2812,69 @@ turned it into a test.
     first having left an array of int keys where PHPStan keeps the list.
   The corpus file is `by-ref-parameter-type.phn`, each case held to PHPStan in both
   directions. The dogfood trees report what they did.
+- **PHPStan is the output's analyser, and no ceiling on the checker** (2026-12-05, roadmap D35;
+  decided, not built). Most of the entries above were decided "as PHPStan does", and they
+  stay, because PHP code is written against those rules. What changes is the reason, and
+  what followed from the old one.
+  - *What the checker knows is to be held to `php` alone.* The type of a value is as narrow
+    as `php` bears out, whatever PHPStan gives the same expression. That is the aim; until
+    the last step below, the limit on what PHP's own functions keep stands ("PHP's own
+    functions keep what their argument's type says", above).
+  - *An analyser finding is a fourth kind*, beside the language rule, the parity finding and
+    the extra check. It says that PHPStan refuses the output of code that is right by the
+    language's rules and that `php` runs. The checker cannot ask PHPStan: a place that
+    departs from a rule of PHPStan's by a rule of its own keeps PHPStan's rule as its model
+    of the analyser, and the finding is that the model refuses what the checker's rule
+    takes, where the output has no docblock that says it to PHPStan. The places are a list,
+    as the extra checks' are. A model is what a parity finding rests on as well, the
+    checker's own types held to PHPStan on the corpus, and it is less than the proof by
+    syntax an extra check needs. Where it is wrong, the cost under `"analyser": "none"` is
+    nothing, the finding being silent and the code right; under the default it is a false
+    error where the model refuses and PHPStan does not, and PHPStan's finding on the output,
+    as before the decision, where the model takes what PHPStan refuses. The finding is an
+    error, names PHPStan and what to write instead, has a code of its own among `P4xxx`,
+    and is `"analyser"` where a finding's kind is carried (`--format=json`, the
+    diagnostic's `data.kind`). The corpus marks it after its code, as it marks an extra
+    check, and each file is checked once more under `"none"`, where the marked findings must
+    be gone and every other must stay. An ignore comment is held to it in both modes, as to
+    an extra check.
+  - *The parity run reads the output twice* (§8's item 5 describes one reading, and gains
+    the second with the kind). PHPStan takes a `@var` on its word:
+    `/** @var Box<int> $c */` above `$c = new Box(strtolower($s));` draws nothing, so with
+    the adapter's docblocks in place a type argument the checker chose wrongly would be
+    hidden from the comparison. Read without them, a line marked as an analyser finding, or
+    one the adapter writes a docblock for, must be one PHPStan flags. Read with them, every
+    line PHPStan flags is one the corpus expects a finding on, an analyser finding counting
+    as one: "never more lenient than PHPStan" as it was, under the default, with the
+    allow-list, the checker's own table and the test of what PHP refuses unchanged. Under
+    `"none"` the output may hold what PHPStan refuses, and never what `php` refuses.
+  - *Where the checker's inference of a type argument is not PHPStan's today*, found by the
+    decision's probes; each is a fix of its own, and they come first, since the rule kept as the
+    model is to be PHPStan's at each. Elsewhere the model is the checker's rule as it stands,
+    and a difference found later is mended as these are. An explicit type argument is erased
+    with nothing left for PHPStan (`generics.md` §3.4). A literal is kept in a type argument at
+    a call of a generic function, where PHPStan generalises it: `takes(wrap('abc'))` under
+    `takes(Box<string> $b)` is refused as a `Box<'abc'>`, a false finding. A literal is
+    generalised at a `new` whatever the parameter's bound, where PHPStan keeps it under a scalar
+    bound: `takesS(new SBox('abc'))` under `SBox<T of string>` is taken, and PHPStan refuses the
+    output. Under a bound of `array-key` PHPStan generalises a refinement too: `takesK(new
+    KBox(strtolower($s)))` is refused here as a `KBox<lowercase-string>` and passes PHPStan, a
+    false finding. And a call with a named argument is typed by its signature: `new
+    Box(strtolower(string: $s))` is a `Box<string>` here and a `Box<lowercase-string>` to
+    PHPStan. Two differences the entries above record belong to the list as well, since the
+    model would carry them: a meet with a literal in an invariant position, `new Box($a)` after
+    `$a === 5` under `T of int`, a `Box<T&5>` here and a `Box<T>` to PHPStan ("A narrowed type
+    parameter is the parameter still"); and a parameter that is a union with a member without a
+    type parameter, `T|int` given an `int|string`, where the checker binds the whole union and
+    PHPStan `T = string` (`generics.md` §3.4). So a type the checker takes is not always one
+    PHPStan takes, the limit notwithstanding.
+  The order of building, each step a change of its own held to the parity run and to the
+  real-code trees: the places above are mended; the emitter writes an explicit type argument
+  as a `@var` where PHPStan reads one; the kind, the key and the marks, a `feat!` since an
+  explicit type argument that compiles today becomes an error where the model refuses it;
+  the inference of a type argument from the expected type (`generics.md` §3.4); and then the
+  limit on what PHP's own functions keep is lifted function by function. What each leaves
+  open is in §10.
 
 ## 10. Open questions
 
@@ -3065,27 +3129,36 @@ turned it into a test.
   `'0'`, and joins that keep it only where every way in has it. A flag on the string type for
   "may be `'0'`" was tried and withdrawn: after a test, what a join made of it depended on the
   order of its predecessors, and it drew false findings. No design is decided.
-- **What the checker knows has no ceiling in PHPStan** (2026-12-05). The rule on PHP's own
-  functions keeps no type narrower than PHPStan's for the same call (§9, "PHP's own functions
-  keep what their argument's type says"). That is a limit of two mechanisms, and neither is a
-  reason to know less of a value than `php` bears out.
-  - *A type argument nobody wrote is inferred as the narrowest type of the argument and held
-    invariant.* `new Box(strtolower($s))` is a `Box<lowercase-string>`, refused where a
-    `Box<string>` is declared, by the checker and by PHPStan alike, although the object is
-    new, nothing else holds it, and a `Box<string>` is as true of it. PHPStan generalises a
-    literal there (`new Box('abc')` is a `Box<string>`) and no refinement. To settle: the
-    argument inferred from the type the place expects, and a refinement nobody wrote dropped
-    where no type is expected.
-  - *What PHPStan refuses on the output is reported as a finding about the code.* Where the
-    checker is right to take what PHPStan refuses, the finding is one about PHPStan's reading
-    of the output: a kind of its own beside D33's three, reported for a project that runs
-    PHPStan on its outputs and silent for one that does not, with the emitter saying to
-    PHPStan what the source says. It does not today: `new Box<string>(strtolower($s))`
-    compiles to `new Box(strtolower($s))`, which PHPStan refuses as a `Box<lowercase-string>`
-    given for a `Box<string>`.
-
-  With both settled the limit goes, and a function keeps what `php` bears out of it. No design
-  is decided.
+- **What the analyser's adapter leaves open** (2026-12-05, roadmap D35; §9, "PHPStan is the
+  output's analyser, and no ceiling on the checker").
+  - *Where the checker's type is narrower than PHPStan's.* The rule on PHP's own functions
+    keeps no type narrower than PHPStan's for the same call (§9). Once a function does, a
+    call the checker types `non-empty-string` and PHPStan `string`, given where a
+    `non-empty-string` is declared, is right, and PHPStan refuses the output, with no `@var`
+    that it reads in an argument. To report the place as an analyser finding the checker has
+    to carry both types, or a mark for "the analyser does not know this", and a mark has to
+    survive the joins of the flow, where the mark for "may be `'0'`" did not (above). Until
+    that is settled no function keeps more than PHPStan gives for the same call, and for a
+    project that runs PHPStan a narrower type buys findings and no acceptance.
+  - *A refinement nobody wrote, where no type is expected* (`generics.md` §3.4).
+    `$b = new Box(strtolower($s)); takes($b);` stays refused, by the checker and by PHPStan
+    alike, since the lattice does not tell a refinement that was written from one that was
+    computed.
+  - *An argument and a property.* PHPStan reads no `@var` there, so a type argument written or
+    chosen in such a place is an analyser finding under the default where the model refuses
+    it. The ways to make it none are the two D35 did not take: a statement of the emitter's,
+    and an extension a project opts into.
+  - *What `"analyser": "none"` leaves out of the output.* Proposed: what the emitter writes
+    for PHPStan alone, the `@var` of a type argument, and nothing of a declaration's
+    docblock, which an editor reads, and so does the project that installs a compiled
+    library and runs an analyser of its own.
+  - *The names.* The parity finding keeps its name in `--format=json` until the kinds are
+    next changed. `"analyser"` names the port and `"phpstan"` the adapter, so that another
+    analyser is another value and no other key; a new value is refused by every reader from
+    before it, an installed package with it being left out of the build, so it comes with a
+    release as a key does (`tooling.md` §3.7, T19). The analyser
+    finding's code, among `P4xxx`, and the name of the switch for one run are chosen when the
+    kind is built.
 - **What PHP's own functions do not keep yet** (2026-12-05, §9, "PHP's own functions keep what
   their argument's type says"). Each is as before the rule, and wider than PHPStan's type or
   open where PHPStan decides:
