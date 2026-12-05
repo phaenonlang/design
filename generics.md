@@ -241,6 +241,69 @@ Where the entries' union has members without a type parameter, PHPStan leaves ou
 they already cover (`T|int` against `int|string` gives `T = string`); the checker binds the whole
 union, a wider `T`, which makes the check of the result stricter.
 
+*2026-12-05 (roadmap D35; decided, not built):* **the expected type takes part where the
+arguments decide a type parameter and the result is refused.** Item 2 has applied only where
+the arguments leave `T` open. A `T` that an argument decides is the narrowest type the argument
+allows, a literal generalised at a `new`, so that `new Box(strtolower($s))` is a
+`Box<lowercase-string>`, refused where a `Box<string>` is declared, `Box<T>` being invariant, as
+PHPStan refuses it. Nobody wrote `lowercase-string` there; the object is new, nothing else
+holds it, and a `Box<string>` is as true of it.
+
+Where the result, with each type parameter the narrowest the arguments allow, does not fit the
+type the place expects, and fits it with the parameters chosen otherwise within their bounds,
+they are chosen so, each the narrowest type that fits. Where the narrowest choice fits, nothing
+changes. The parameters chosen are the callee's own: a function's or a method's, and the
+class's at a `new`. One that the receiver fixes, the `T` of `$list->with($v)` on an
+`MList<lowercase-string>`, is never chosen again, since the result may be the receiver itself.
+The bounds:
+
+- an argument given by value for a parameter of type `T`, or for one that holds `T` in an `out`
+  position, is a lower bound: `T` is what the argument gives for it, or a wider type;
+- an argument given for a parameter that holds `T` in an `in` position is an upper bound;
+- an argument given for a parameter that holds `T` invariantly, `Box<T> $in`, fixes it, and so
+  does one given by reference or for a parameter whose `@param-out` holds `T`: the call writes
+  a `T` back, and a wider `T` would retype the caller's variable or be refused by its property
+  (`php-versions.md` §5.2);
+- a closure among the arguments that captures a variable by reference, and may write a `T`
+  into it, fixes `T` for the same reason;
+- the declared bound, `T of X`, is an upper bound, and parameters whose bounds name each other
+  are chosen together.
+
+The places that expect a type are a list, and a place is added to it with a run of the corpus
+and the real-code trees: an argument for a declared parameter, a `return` under a declared
+return type, and the assignment of a declared property. An assignment under a `@var` is none:
+the narrowest type is taken there already. A call nested in another call's argument for an
+open `T`, an entry of an array literal, a branch of `?:`, `match` or `??`, the body of an arrow
+function and a `yield` are not on it. A union that the result fits in more than one way gives
+nothing. Item 2's exception for a partial application and a first-class callable stands.
+
+So `takes(new Box(strtolower($s)))` and `takes(wrap(strtolower($s)))` give a `Box<string>` under
+`takes(Box<string> $b)`, as if `new Box<string>(…)` had been written (§2.3). Chosen only where
+the narrowest type is refused, and never where the call writes a `T` back, the rule is to take
+code that was refused and to refuse none that was taken, which the change has to show on the
+corpus and on the real-code trees. A closure among the arguments is checked after `T` is chosen
+(above), so against the wider type, and a finding may move from the place into the closure.
+
+The rule does not reach through a variable. `$b = new Box(strtolower($s)); takes($b);` stays
+refused, and `$b = new Box<string>(strtolower($s));` is how the source says it. To drop a
+refinement nobody wrote where no type is expected, the lattice would have to tell a refinement
+that was written (`$n` declared a `non-empty-string`) from one that was computed, and it does
+not; nor does PHPStan, which generalises a literal alone, and that only for a parameter that is
+not covariant and whose bound is not scalar; under a bound of `array-key` it generalises any
+scalar, a refinement too (`checker.md` §10).
+
+PHPStan infers the type argument on the output by its own rule, so the output has to say what
+was written or chosen. PHPStan reads a `@var` above an assignment to a variable that is a
+statement of its own, and above a `return`, and the emitter writes one there: for an explicit
+type argument, since `new Box<string>(strtolower($s))` compiles to `new Box(strtolower($s))`
+today, which PHPStan refuses where a `Box<string>` is expected, and for a chosen one. PHPStan
+reads none in an argument, and none above the assignment of a property, where a `@var` names no
+variable or retypes `$this`. There the call is an analyser finding (D35) where the checker's
+model of PHPStan's inference refuses the result: `takes(new Box<string>(strtolower($s)))` is
+one, and `takes(new Box<string>('abc'))` is none, PHPStan generalising the literal. The model
+is the rule the checker had until now, once the places where that rule is known not to be
+PHPStan's are mended (`checker.md` §9).
+
 ### 3.5 Runtime type tests: `is` and `as`
 
 PHP's `instanceof` only works on class types. Phaenon keeps `instanceof` unchanged and adds two
@@ -324,6 +387,10 @@ final class EventStream
 This means: PHPStan at `level: max` on the output is part of the compiler's test suite (an
 emitted file that PHPStan rejects is a compiler bug), PhpStorm understands the output, and
 a PHP colleague reads it as "well-typed modern PHP", not as generated code.
+
+*2026-12-05 (roadmap D35; decided, not built):* that holds under `"analyser": "phpstan"`, the
+default. Under `"analyser": "none"` the output may hold what PHPStan refuses where the code is
+right by the language's rules, and never what `php` refuses.
 
 Optionally (`--emit-type-attributes`), the compiler also emits machine-readable attributes
 (`#[\Phaenon\Generic('T', of: AggregateRoot::class)]`, `#[\Phaenon\TypeOf('list<TEvent>')]`) for
@@ -622,6 +689,9 @@ and a Phaenon one write the same.*
 Part of the compiler's CI: every golden-file test's emitted PHP must pass PHPStan at `level: max`
 with the Phaenon-generated docblocks. This is how we keep "the output is idiomatic typed PHP"
 honest over time.
+
+*2026-12-05 (roadmap D35; decided, not built):* the goldens are compiled under the default,
+`"analyser": "phpstan"`, and held to PHPStan as before.
 
 ---
 
