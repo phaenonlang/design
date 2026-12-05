@@ -244,10 +244,10 @@ union, a wider `T`, which makes the check of the result stricter.
 *2026-12-05 (roadmap D35; decided, not built):* **the expected type takes part where the
 arguments decide a type parameter and the result is refused.** Item 2 has applied only where
 the arguments leave `T` open. A `T` that an argument decides is the narrowest type the argument
-allows, a literal generalised at a `new`, so that `new Box(strtolower($s))` is a
-`Box<lowercase-string>`, refused where a `Box<string>` is declared, `Box<T>` being invariant, as
-PHPStan refuses it. Nobody wrote `lowercase-string` there; the object is new, nothing else
-holds it, and a `Box<string>` is as true of it.
+allows, generalised as PHPStan generalises it (`checker.md` §9), so that
+`new Box(strtolower($s))` is a `Box<lowercase-string>`, refused where a `Box<string>` is
+declared, `Box<T>` being invariant, as PHPStan refuses it. Nobody wrote `lowercase-string`
+there; the object is new, nothing else holds it, and a `Box<string>` is as true of it.
 
 Where the result, with each type parameter the narrowest the arguments allow, does not fit the
 type the place expects, and fits it with the parameters chosen otherwise within their bounds,
@@ -288,9 +288,10 @@ The rule does not reach through a variable. `$b = new Box(strtolower($s)); takes
 refused, and `$b = new Box<string>(strtolower($s));` is how the source says it. To drop a
 refinement nobody wrote where no type is expected, the lattice would have to tell a refinement
 that was written (`$n` declared a `non-empty-string`) from one that was computed, and it does
-not; nor does PHPStan, which generalises a literal alone, and that only for a parameter that is
-not covariant and whose bound is not scalar; under a bound of `array-key` it generalises any
-scalar, a refinement too (`checker.md` §10).
+not; nor does PHPStan, which generalises a constant value alone, and that only for a parameter
+that is not covariant and whose bound is not scalar; under a bound of `array-key` it generalises
+any scalar, a refinement too (`checker.md` §9, "An inferred type argument is generalised as
+PHPStan generalises it").
 
 PHPStan infers the type argument on the output by its own rule, so the output has to say what
 was written or chosen. PHPStan reads a `@var` above an assignment to a variable that is a

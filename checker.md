@@ -2142,13 +2142,13 @@ turned it into a test.
     write named, where PHPStan reports it too. A write into `T&array`, what `is_array($a)`
     makes of an unbounded `T`, is the same. A property written on a narrowed object leaves
     the value the form it had.
-  - *Stricter than PHPStan, as before the rule.* A meet with a literal in an invariant
-    position: where PHPStan infers `Box`'s argument it generalizes `5&T of int` to
-    `T of int`, and the checker keeps `Box<T&5>`, which is no `Box<T>`. Taking it would need
-    the bound the meet started from, which the form does not keep. And a general array
-    declared non-empty and found identical to a constant array, where PHPStan keeps
-    `array{a: 1}&T` and drops the parameter for the same bound once a test made it
-    non-empty. The parity run's table names both.
+  - *Stricter than PHPStan, as before the rule.* A general array declared non-empty and
+    found identical to a constant array, where PHPStan keeps `array{a: 1}&T` and drops the
+    parameter for the same bound once a test made it non-empty. Until 2026-12-05 a meet with
+    a literal in an invariant position was one more: `new Box($a)` after `$a === 5` under
+    `T of int` was a `Box<T&5>`, no `Box<T>`. An inferred type argument is generalised since
+    ("An inferred type argument is generalised as PHPStan generalises it", below), and the
+    meet `T&int` under `T of int` is `T`.
   - *Built in this order.* The rule on writes comes first: without it a narrowed value that
     is written stays `T`, and `return $a` after the write would pass where PHPStan reports
     it. The meet of `string` with `callable` is mended before the rest, since a bound is
@@ -2848,33 +2848,87 @@ turned it into a test.
     as one: "never more lenient than PHPStan" as it was, under the default, with the
     allow-list, the checker's own table and the test of what PHP refuses unchanged. Under
     `"none"` the output may hold what PHPStan refuses, and never what `php` refuses.
-  - *Where the checker's inference of a type argument is not PHPStan's today*, found by the
-    decision's probes; each is a fix of its own, and they come first, since the rule kept as the
-    model is to be PHPStan's at each. Elsewhere the model is the checker's rule as it stands,
-    and a difference found later is mended as these are. An explicit type argument is erased
-    with nothing left for PHPStan (`generics.md` §3.4). A literal is kept in a type argument at
-    a call of a generic function, where PHPStan generalises it: `takes(wrap('abc'))` under
-    `takes(Box<string> $b)` is refused as a `Box<'abc'>`, a false finding. A literal is
-    generalised at a `new` whatever the parameter's bound, where PHPStan keeps it under a scalar
-    bound: `takesS(new SBox('abc'))` under `SBox<T of string>` is taken, and PHPStan refuses the
-    output. Under a bound of `array-key` PHPStan generalises a refinement too: `takesK(new
-    KBox(strtolower($s)))` is refused here as a `KBox<lowercase-string>` and passes PHPStan, a
-    false finding. And a call with a named argument is typed by its signature: `new
-    Box(strtolower(string: $s))` is a `Box<string>` here and a `Box<lowercase-string>` to
-    PHPStan. Two differences the entries above record belong to the list as well, since the
-    model would carry them: a meet with a literal in an invariant position, `new Box($a)` after
-    `$a === 5` under `T of int`, a `Box<T&5>` here and a `Box<T>` to PHPStan ("A narrowed type
-    parameter is the parameter still"); and a parameter that is a union with a member without a
-    type parameter, `T|int` given an `int|string`, where the checker binds the whole union and
-    PHPStan `T = string` (`generics.md` §3.4). So a type the checker takes is not always one
-    PHPStan takes, the limit notwithstanding.
+  - *Where the checker's inference of a type argument is not PHPStan's*, found by the
+    decision's probes and by the reviews of its first step; each is a fix of its own. The
+    model is PHPStan's where the list has been mended, and elsewhere the checker's rule as
+    it stands; a difference found later is mended as these are. Mended on 2026-12-05 ("An
+    inferred type argument is generalised as PHPStan generalises it", below): a literal kept
+    at a call of a generic function, a literal generalised at a `new` whatever the
+    parameter's bound, a refinement kept under a bound of `array-key`, and a meet with a
+    literal in an invariant position. Open:
+    - an explicit type argument is erased with nothing left for PHPStan (`generics.md`
+      §3.4);
+    - a call with a named argument is typed by its signature: `new Box(strtolower(string:
+      $s))` is a `Box<string>` here and a `Box<lowercase-string>` to PHPStan;
+    - a parameter that is a union with a member without a type parameter, `T|int` given an
+      `int|string`, where the checker binds the whole union and PHPStan `T = string`
+      (`generics.md` §3.4);
+    - a type parameter decided through a callable whose parameter holds another one already
+      decided, `map(['a', 'b'], fn($x) => $x)` under
+      `map(list<T>, callable(T): U): Coll<U>`: PHPStan types the closure with `T` left open
+      and puts its value in afterwards, and the checker types it with the value. Such a call
+      is left whole as it was typed before the mending, which is PHPStan's verdict for an
+      identity and a shape built of `$x`, and is not where the closure makes a literal or
+      computes from `$x`;
+    - a finite range of ints, which the lattice cannot tell from a union of literals:
+      generalised at a `new` and kept at a call, where PHPStan keeps the range and
+      generalises the union;
+    - a bound of `array-key` reached through the receiver, `U of T` on a receiver whose `T`
+      is `array-key`, the bound being read as written;
+    - a narrowed type parameter given as the argument under a bound of several types (§10,
+      "The bound a meet started from");
+    - a first-class callable given as a callback, which keeps the literal; a single spread
+      argument, which gives `mixed`; and a generic constructor inherited by a subclass that
+      names the parameter otherwise.
+    So a type the checker takes is not always one PHPStan takes, the limit notwithstanding.
   The order of building, each step a change of its own held to the parity run and to the
-  real-code trees: the places above are mended; the emitter writes an explicit type argument
-  as a `@var` where PHPStan reads one; the kind, the key and the marks, a `feat!` since an
-  explicit type argument that compiles today becomes an error where the model refuses it;
+  real-code trees: the places above are mended, four of them done; the emitter writes an
+  explicit type argument as a `@var` where PHPStan reads one; the kind, the key and the
+  marks, a `feat!` since an explicit type argument that compiles today becomes an error
+  where the model refuses it;
   the inference of a type argument from the expected type (`generics.md` §3.4); and then the
   limit on what PHP's own functions keep is lifted function by function. What each leaves
   open is in §10.
+- **An inferred type argument is generalised as PHPStan generalises it** (2026-12-05; the
+  first step of roadmap D35). The type argument nobody wrote is the checker's model of
+  PHPStan's inference, and it was not PHPStan's at four places: `takes(wrap('abc'))` under
+  `takes(Box<string> $b)` was `P2103`, a `Box<'abc'>` given, the literal kept at a call;
+  `takesS(new SBox('abc'))` under `SBox<T of string>` was taken, every type argument being
+  widened at a `new`, where PHPStan refuses the output; `new KBox(strtolower($s))` under
+  `KBox<T of array-key>` was a `KBox<lowercase-string>`; and `new Box($a)` after `$a === 5`
+  under `T of int` was a `Box<T&5>`. The rule is now PHPStan's
+  `generalizeInferredTemplateType`, read from probes of PHPStan 2.3.4.
+  - *The rule.* A covariant type parameter keeps what was inferred. Under a bound written
+    `array-key` any scalar is generalised, a refinement too; a bound written `int|string` is
+    no `array-key`. Otherwise a constant value, which is a literal, `null`, a sealed shape,
+    a union of them or an intersection with one of them, is generalised unless the bound is
+    scalar, and anything else is kept: a range of ints open at one end, an array of
+    literals, an unsealed shape. Generalising makes a literal its kind, a refinement of a
+    string the plain `string` and an enum case its enum, through the values of a shape, an
+    array, a generic class's type arguments, a callable's parameters and return type and an
+    object shape's properties; a meet `T&int` under `T of int` is `T`.
+  - *Where.* At a `new`, every type parameter of the class. At a call of a generic
+    function, method or static method, each of the callee's own type parameters the
+    arguments decided, where the return type holds it in a generic class's type argument:
+    `wrap('abc')` is a `Box<string>`, and `id('abc')` stays `'abc'`. A type parameter the
+    expected type changed, and a partial application's, are as they were.
+  - *New findings a project will meet*, each PHPStan's too on the output and each about the
+    inferred type argument alone, which `php` runs: at a `new`, an open range kept
+    (`$this->count = new Box(count($xs));` into a `Box<int>` is a `Box<int<0, max>>`), an
+    array that is no constant, an unsealed shape with literal values and a literal united
+    with another type kept, a literal kept under a scalar bound, a covariant argument's
+    literal kept inside an invariant one; at a `new` or a call, a refinement generalised
+    under `array-key`, and a callable's parameters, an object shape's properties and an enum
+    case generalised inside a sealed shape; at a call, a literal generalised where the
+    literal is expected (`takesA(wrap('a'))` under `takesA(Box<'a'> $b)`). They are ordinary
+    errors until D35's kind is built, which makes them analyser findings, and its rule of
+    the expected type, which takes the code. The six dogfood trees and the real-code trees
+    hold none.
+  - *What is not PHPStan's still* is listed with D35's entry, above.
+  The corpus file is `inferred-type-argument.phn`, written with docblock generics so that
+  the parity run holds it to PHPStan line by line. On the real-code trees two false findings
+  go, Symfony Config's `TreeBuilder<T of 'array'|…>`, whose literal is kept under its scalar
+  bound where it was widened to `string`.
 
 ## 10. Open questions
 
@@ -3277,5 +3331,8 @@ turned it into a test.
     `Dog`, no `Suit` without a case under a parameter's bound, so what such a test takes
     away leaves `T` whole. Nothing is refused for it.
   - *The bound a meet started from.* A meet keeps what the value is known to be, not the
-    bound it had: enough for every rule of §9 but PHPStan's generalization of a literal in
-    an inferred type argument (`5&T of int` to `T of int`), where the checker stays stricter.
+    bound it had: enough for every rule of §9. Where a type argument is inferred, the bound
+    is read from the declaration (§9, "An inferred type argument is generalised as PHPStan
+    generalises it"), and `5&T of int` is `T of int` there, as to PHPStan. Under a bound of
+    several types PHPStan narrows the parameter itself, `T of 5`, and generalises that to
+    the bound's member, `Box<int>`, where the checker has `Box<T&int>`.
