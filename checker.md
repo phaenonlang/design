@@ -2436,12 +2436,16 @@ turned it into a test.
     `mb_convert_kana('1', 'N')` is `'１'`) and lowercase what is not (`sprintf('%e', '1e400')`
     is `'INF'`; `md5($s, true)` may hold any byte). Each of these keeps what it kept before the
     rule, and the `mb_` functions are held the same way (below).
-  - *Never more than PHPStan gives for the same call.* A type narrower than PHPStan's is taken
-    where PHPStan refuses its own, which makes the checker more lenient than PHPStan there, and
-    inferred as the type argument of a `new` or a generic call it is held invariant, which
-    makes it stricter elsewhere: a call typed `non-empty-string` where PHPStan has `string`
-    makes `new Box(…)` of it a `Box<non-empty-string>`, refused where a `Box<string>` is
-    declared and PHPStan passes the `Box<string>` it infers. Where PHPStan prints a
+  - *For now, never more than PHPStan gives for the same call.* This is a limit of the rule as
+    it is built and no principle of the checker: what the checker knows of a value is held to
+    `php` alone, and the two mechanisms that make the limit necessary are to be changed at
+    their root (§10, "What the checker knows has no ceiling in PHPStan"). Until then, a type
+    narrower than PHPStan's is taken where PHPStan refuses its own, which makes the checker
+    more lenient than PHPStan there, and inferred as the type argument of a `new` or a
+    generic call it is held invariant, which makes it stricter elsewhere: a call typed
+    `non-empty-string` where PHPStan has `string` makes `new Box(…)` of it a
+    `Box<non-empty-string>`, refused where a `Box<string>` is declared and PHPStan passes the
+    `Box<string>` it infers. Where PHPStan prints a
     call's values one by one, `sprintf('%d', 5)` or `strval($i)` of an `int<1, 3>`, the checker
     prints them too, so that a type argument inferred of them generalises to the string
     PHPStan's does. Where PHPStan's claim is untrue, nothing is kept in its place:
@@ -3061,6 +3065,27 @@ turned it into a test.
   `'0'`, and joins that keep it only where every way in has it. A flag on the string type for
   "may be `'0'`" was tried and withdrawn: after a test, what a join made of it depended on the
   order of its predecessors, and it drew false findings. No design is decided.
+- **What the checker knows has no ceiling in PHPStan** (2026-12-05). The rule on PHP's own
+  functions keeps no type narrower than PHPStan's for the same call (§9, "PHP's own functions
+  keep what their argument's type says"). That is a limit of two mechanisms, and neither is a
+  reason to know less of a value than `php` bears out.
+  - *A type argument nobody wrote is inferred as the narrowest type of the argument and held
+    invariant.* `new Box(strtolower($s))` is a `Box<lowercase-string>`, refused where a
+    `Box<string>` is declared, by the checker and by PHPStan alike, although the object is
+    new, nothing else holds it, and a `Box<string>` is as true of it. PHPStan generalises a
+    literal there (`new Box('abc')` is a `Box<string>`) and no refinement. To settle: the
+    argument inferred from the type the place expects, and a refinement nobody wrote dropped
+    where no type is expected.
+  - *What PHPStan refuses on the output is reported as a finding about the code.* Where the
+    checker is right to take what PHPStan refuses, the finding is one about PHPStan's reading
+    of the output: a kind of its own beside D33's three, reported for a project that runs
+    PHPStan on its outputs and silent for one that does not, with the emitter saying to
+    PHPStan what the source says. It does not today: `new Box<string>(strtolower($s))`
+    compiles to `new Box(strtolower($s))`, which PHPStan refuses as a `Box<lowercase-string>`
+    given for a `Box<string>`.
+
+  With both settled the limit goes, and a function keeps what `php` bears out of it. No design
+  is decided.
 - **What PHP's own functions do not keep yet** (2026-12-05, §9, "PHP's own functions keep what
   their argument's type says"). Each is as before the rule, and wider than PHPStan's type or
   open where PHPStan decides:
