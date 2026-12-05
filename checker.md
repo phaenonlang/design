@@ -171,10 +171,14 @@ bits. Rules:
 - `return`, `throw`, `exit`, `continue`, `break`, calls to `never` functions end a path.
 - Loops: iterate the body with the environment joined from the entry and the back edge until a
   fixed point; after 3 iterations the changing variables are widened to their declared type, or
-  to the union's primitive. `foreach` keys/values come from the iterable's key/value types; a
-  `foreach` over a possibly-empty iterable may not assign its variables, and one over an array
-  that holds nothing never runs its body: the body is checked, the state after the loop is the
-  one before it (PHPStan's, for an array not iterable at least once), and `P2409` says so.
+  to the union's primitive. An integer is generalised between passes as PHPStan generalises it,
+  the bound that moved opening, and a `for` whose condition compares its counter with an integer
+  literal leaves the counter what the failing comparison leaves of it (§9, "Arithmetic on int
+  ranges computes a range that holds every value PHP gives"). `foreach` keys/values come from
+  the iterable's key/value types; a `foreach` over a possibly-empty iterable may not assign its
+  variables, and one over an array that holds nothing never runs its body: the body is checked,
+  the state after the loop is the one before it (PHPStan's, for an array not iterable at least
+  once), and `P2409` says so.
 - `try`: catch blocks see the union of the environments at every statement of the body (any
   statement may throw); `finally` sees the union of all of them.
 - Closures and arrow functions start from a fresh environment with their parameters, plus `use`
@@ -795,19 +799,19 @@ turned it into a test.
     the closure, the docblock's type included, though a PHP caller may pass 0, and makes no
     such claim of the value outside a closure.
 
-    The checker's type is wider in one place, the ternary above. It is stricter, and true,
-    in two. The code after an "always false" that both report is `P2401`, unreachable, where
-    PHPStan says nothing more. And after a `match` with no `default` the subject is one of
-    the arms' values, so that `$x === 2` after `match ($x) { 0 => …, 1 => … }` is always
-    false, where PHPStan does not narrow after a `match` that leaves values unhandled: any
-    other value throws `UnhandledMatchError`.
-    And it is more lenient, as before the rule, where the lattice
-    cannot write what PHPStan's native type holds. A range PHP's type was narrowed to is
-    lost at a step, a sum or a product, so that `if ($a > 0) { $a++; if ($a) … }` under
-    `@param int<0, max> $a` is open where PHPStan has it always true (§10, "Arithmetic on an
-    int range"). A string found truthy and joined to another, `$s .= 'x'`, is no longer
-    known truthy. An array found empty and sorted is no longer known empty. And `$n > 0` of
-    a `?int $n` that no docblock refines leaves `if ($n)` open.
+    The checker's type is wider in one place, the ternary above. It is stricter, and true, in
+    two. The code after an "always false" that both report is `P2401`, unreachable, where
+    PHPStan says nothing more. And after a `match` with no `default` the subject is one of the
+    arms' values, so that `$x === 2` after `match ($x) { 0 => …, 1 => … }` is always false,
+    where PHPStan does not narrow after a `match` that leaves values unhandled: any other value
+    throws `UnhandledMatchError`. And it is more lenient, as before the rule, where the lattice
+    cannot write what PHPStan's native type holds. A string found truthy and joined to another,
+    `$s .= 'x'`, is no longer known truthy. An array found empty and sorted is no longer known
+    empty. And `$n > 0` of a `?int $n` that no docblock refines leaves `if ($n)` open. Until
+    2026-12-04 a range PHP's type was narrowed to was lost as well at a step, a sum or a
+    product, so that `if ($a > 0) { $a++; if ($a) … }` under `@param int<0, max> $a` was open
+    where PHPStan has it always true; the range is computed now and the test reported
+    ("Arithmetic on int ranges computes a range that holds every value PHP gives", below).
 
     Measured on the 5,832 generated cases built for the rule on narrowed type parameters,
     920 of the false findings made before are gone, 19 findings are new, each of them
@@ -1134,20 +1138,19 @@ turned it into a test.
     where it passed. Stepped, it is PHPStan's benevolent `(int|float)`, which an `int`
     parameter takes, where it stayed `mixed` and was reported there. `bool`, an array and an
     object are refused either way.
-  - *Two findings stay.* A ranged int stepped is a plain `int`, as the lattice does no
-    arithmetic on ranges (§10, "Arithmetic on an int range"): under
-    `@param non-negative-int|null $count`, `$count++; return $count;` for a
-    `non-negative-int|null` return was refused at the step and is `P2202` at the `return`
-    now, where PHPStan has `int<1, max>`; the form without `null` was `P2202` there before
-    too, and a property documented `non-negative-int|null` is `P2201` at its step. They are
-    false findings, which the parity run's table names. And a constant, a property or a
-    static call of an unknown class is typed `mixed`, not as the error a reported expression
-    gives ("One mistake, one diagnostic", above), so `$x = \Nope\Thing::CONST; $x++;` draws
-    "cannot increment or decrement mixed" beside the unknown class, as `$x . 'a'` drew
-    "mixed cannot be converted to string" before.
+  - *Two findings stayed.* A ranged int stepped was a plain `int`, as the lattice did no
+    arithmetic on ranges: under `@param non-negative-int|null $count`,
+    `$count++; return $count;` for a `non-negative-int|null` return was refused at the step and
+    was `P2202` at the `return`, where PHPStan has `int<1, max>`; the form without `null` was
+    `P2202` there too, and a property documented `non-negative-int|null` was `P2201` at its
+    step. Since 2026-12-04 the step is the range PHPStan computes, `int<1, max>`, and the three
+    pass ("Arithmetic on int ranges computes a range that holds every value PHP gives", below).
+    And a constant, a property or a static call of an unknown class is typed `mixed`, not as the
+    error a reported expression gives ("One mistake, one diagnostic", above), so
+    `$x = \Nope\Thing::CONST; $x++;` draws "cannot increment or decrement mixed" beside the
+    unknown class, as `$x . 'a'` drew "mixed cannot be converted to string" before.
   The corpus file is `steps.phn`, beside `string-steps.phn` for the steps of a string, each
-  case held to PHPStan but the three lines of the ranged int. The six dogfood trees report
-  what they did.
+  case held to PHPStan. The six dogfood trees report what they did.
 - **Offsets and iteration on what may have neither** (2026-11-02, tq-cli's tests). An offset
   read, write, append or `unset` on `mixed`, and an offset read on `object`, `iterable` or a
   type parameter bounded by nothing, `mixed` or `object`, is `P2302`; destructuring `mixed` is
@@ -1650,10 +1653,12 @@ turned it into a test.
     refuses what that type refuses, `$sum += $xs[$i]` after an assertion that `$xs` is a
     `list<int>`, which is not true of what PHP holds; the parity run's lists name those
     lines.
-  - *Left as it was*: a counter known not to be negative only through its range, a `while`
-    with `$i = 0` before it or a `for` from 1, and a `for` over `count($this->rows)`, which
-    PHPStan passes (§10, "A write through an entry of a list"); a list of nullable values,
-    where a write at a proved offset still loses the list.
+  - *Left as it was*: a `for` from 1, whose counter is known not to be negative only through its
+    range, which PHPStan passes (§10, "A write through an entry of a list"); a list of nullable
+    values, where a write at a proved offset still loses the list. A `while` with `$i = 0`
+    before it and a `for` over `count($this->rows)` lost the list as well until loop counters
+    had ranges (2026-12-04, "Arithmetic on int ranges computes a range that holds every value
+    PHP gives", below), and keep it now, as PHPStan does.
   The corpus file is `offset-proved-by-count.phn`, both directions, with the list, the index
   and both changed between the test and the write. The six dogfood trees report what they
   did; they hold no write of this kind.
@@ -2194,6 +2199,217 @@ turned it into a test.
     division is benevolent here and ordinary there; the way out is the ranges in the overlay.
     A power with an exponent certainly below zero, and an int to a float exponent, stay the
     float PHP computes.
+- **Arithmetic on int ranges computes a range that holds every value PHP gives** (2026-12-04;
+  `P2202`, `P2201`, `P2402`, `P2305`). The lattice computed with a value it knew and with no
+  range: a literal stepped was the next one, and a range stepped, added to or multiplied was a
+  plain `int`. So a value a docblock gives a range lost it at the first operation: under
+  `@param non-negative-int $count` over `int $count`, `$count++; return $count;` for a
+  `non-negative-int` return was `P2202`, where PHPStan types the step `int<1, max>` and passes
+  the return. The same held under `non-negative-int|null`, and the step of a property
+  documented so was `P2201`. In the other direction, a range PHP guarantees decided nothing
+  after an operation: `$n = count($xs) + 1; if ($n > 0)` passed, where PHPStan reports it
+  always true.
+
+  `+`, `-`, `*`, `%`, unary `-` and `+`, the steps and the compound assignments `+=`, `-=`, `*=`
+  and `%=` over integers give the range PHPStan computes (`InitializerExprTypeResolver`, its
+  `integerRangeMath` and `getModType`), case by case, and no range where PHPStan computes none:
+  a range narrower than PHPStan's decides comparisons PHPStan leaves open, and the checker's
+  type is no proof of an extra check (*What proves one*, above). One case is widened, the
+  difference, where PHPStan's range leaves out values PHP gives: a type that leaves out a value
+  PHP gives makes claims PHP does not bear out, whoever else makes them.
+  - *A sum* is that of the bounds: `int<1, 5> + int<10, 20>` is `int<11, 25>`. An open bound
+    stays open, `int<0, max> + 1` being `int<1, max>`, and a bound that passes the integers
+    opens: `int<0, 100> + 9223372036854775800` is `int<9223372036854775800, max>`.
+  - *A difference* holds both PHPStan's range and PHP's interval, from the least of the left
+    operand less the greatest of the right to the greatest less the least, open where a bound
+    is: `int<10, 20> - int<1, 5>` is `int<5, 19>` to both. PHPStan reads a single integer less a
+    range with an open end as everything up to that integer, whichever end is open. That is
+    PHP's interval for `5 - int<0, max>`, which stays `int<min, 5>`, and short of it otherwise:
+    `5 - int<min, 0>` is 5 or more to PHP and `5 - int<-3, max>` reaches 8, so the union is
+    `int` for the one and `int<min, 8>` for the other. After `$d = -count($xs); $e = 5 - $d;`,
+    PHPStan reports `$e > 5` always false, where `php` gives 8 for three entries; here it is
+    open. Where the left operand is one integer, PHP's interval reads an open end of the range
+    as the platform's bound wherever the difference then stays inside the integers:
+    `PHP_INT_MIN - int<min, 0>` is `int<min, 0>`, where the reading of everything up to
+    `PHP_INT_MIN` had collapsed to `PHP_INT_MIN` alone, and `$min - $e <= 0` of
+    `$min = PHP_INT_MIN` and `$e = -count($xs)` is still always true, as PHPStan has it. The
+    union decides what PHPStan's range decides and PHP bears out, and nothing else.
+  - *A product* multiplies the bounds, an open one counted as an infinity:
+    `int<1, 5> * int<10, 20>` is `int<10, 100>`, and `int<0, max> * -2` is `int<min, 0>`. A
+    product with 0, `null` or `false` is 0 whatever the other integer is.
+  - *A remainder* has the sign of the dividend and stays below the largest divisor: `$i % 7` is
+    `int<-6, 6>` for any int, and `count($xs) % 4` is `int<0, 3>`. Where the divisor has no
+    bounds the result has the dividend's, `int<1, 5> % $i` being `int<0, 5>`. Two literals give
+    what PHP computes, `-7 % 3` being -1.
+  - *Unary `-`* is the product with -1, `-count($xs)` being `int<min, 0>`, and unary `+` is the
+    range itself.
+  - *A step and a compound assignment* are the operation they stand for: `int<0, 5>` stepped is
+    `int<1, 6>`, and an `int<0, max>` is `int<2, max>` after `+= 2` and `int<0, 4>` after
+    `%= 5`.
+  - *`true`, `false` and `null`* are the 1, 0 and 0 PHP reads them as, and a `bool` is the two
+    of them: `$b - 1` is `int<-1, 0>`. Where PHPStan keeps literals apart the lattice may write
+    their range, the same values: `1|3` and 1 make `2|4` in both, `1|2` and 1 make PHPStan's
+    `2|3`, written `int<2, 3>`.
+  - *What stays `int`.* A sum, a difference or a product with a plain `int` on either side,
+    member by member of a union (`int<1, 5> + $i`, `?int + 1`): PHPStan computes nothing with
+    its `IntegerType`. A remainder by a divisor that may be 0 as one of a few values: 0 itself,
+    a `bool`, `null` and `0|1` are an error to PHPStan, and since the lattice does not tell the
+    literals `0|1` from the range `int<0, 1>`, a short range that holds 0 stays `int` with them,
+    `int<0, 3>`; by a long one, `count()`'s `int<0, max>`, the remainder is a range to both. The
+    negation of a union of two ranges. And a sum, a difference or a product with `PHP_INT_MAX`
+    or `PHP_INT_MIN` written as an operand: PHPStan reads each constant as either of two values,
+    the 32-bit one and the 64-bit one (`2147483647|9223372036854775807`), so that
+    `PHP_INT_MAX - count($xs) % 4` is two ranges to it, and a range computed from the one value
+    the checker reads would be narrower than PHPStan's. Held in a variable, a constant or the
+    target of a compound assignment, the constant is its 64-bit value: after
+    `$m = PHP_INT_MAX; $d = $m - count($xs) % 4;`, `$d` is
+    `int<9223372036854775804, max>`, and `$d > 2147483647` is reported always true, which
+    PHPStan leaves open and which holds of a 64-bit PHP alone (§10, "Whether the checker
+    assumes a 64-bit PHP").
+  - *What PHP guarantees of the result* is the same arithmetic on what PHP guarantees of the
+    operands, as PHPStan computes the native type of an expression from the native types of its
+    operands ("Docblock types are not certain", above, and its *What PHP guarantees of a value
+    holds where it is passed on*). `count($xs) + 1`, `strlen($s) * 2` and `$i % 7` of an
+    `int $i` are certain, and a comparison or a test of truthiness of each is decided.
+    Arithmetic on a docblock's range gives a docblock's range, which decides nothing there or
+    where it is passed on: under `@param int<0, max> $a` over `int $a`, `$d = $a + 1` is
+    `int<1, max>`, and `$d > 0` is open, since a PHP caller may pass -1. A comparison of
+    integers is decided by what PHP guarantees of both operands: `count($xs) + 1 > $a` is open,
+    and `count($xs) + 1 > $i % 2 - 1` always true. What the operation alone settles is certain
+    of a documented operand too, since PHP computes it of any int: `$a % 7` is below 7, and
+    `$a * 0` is 0. A test narrows PHP's type of the result as it narrows the type ("A test
+    narrows the type PHP guarantees", above), so that `if ($a > 0) { $a++; if ($a) … }` reports
+    the inner test, as PHPStan does. A step and a compound assignment give the variable, the
+    property, the static property or the offset the range computed member by member on PHP's
+    types of the operands, `%=` included: after `$this->n = count($xs); $this->n++;`,
+    `$this->n > 0` is always true.
+  - *A nullable range.* `++` makes the `null` 1 beside the range's step: `int<5, max>|null`
+    incremented is `1|int<6, max>`. `--` of a value that may be `null` is reported, as before
+    (`P2301`), and its type keeps PHPStan's -1 beside the range decremented, PHPStan's range
+    arithmetic reading the `null` as 0: `int<5, max>|null` decremented is `-1|int<4, max>`. PHP
+    leaves the `null` as it is (`$v = null; $v--;` leaves `null`, with a warning), so PHP's type
+    keeps it beside the rest decremented, and a test of `null` after the decrement decides
+    nothing, however many there are. A test of null that fails takes the `null` from PHP's type
+    of the value, a variable, a property, a static property or an offset alike, where that type
+    holds a `null` the checker's does not: after `$this->n--;` on a `?int`, a second
+    `$this->n === null` was called impossible, which `php` contradicts. Within a test that found
+    the value not null, a test of null is still decided. PHPStan calls every test of null after
+    the decrement impossible, which is untrue of PHP.
+  - *Loops.* A loop's integers are generalised between passes as PHPStan generalises its back
+    edges (`MutatingScope::generalizeType`): a bound that moved past the previous pass's opens,
+    and the other one stays. `$i++` from 0 is `int<0, max>` in the loop and after it. The body
+    of `for ($j = 0; $j < 10; $j++)` sees `int<0, 9>`, and a counter stepped down from 10
+    `while ($k > 0)` is `int<1, 10>` at the top of the body. Where both bounds move, the counter
+    is `int`. PHP's type of a variable is generalised beside its type, so that a counter that
+    starts from a docblock's range, or is stepped by such a range, decides nothing. After a
+    `while` the counter is what PHPStan has there: 10 after `while ($c < 10) { $c++; }`, and 0
+    after the loop on `$k`. A loop is still left through its condition, whatever the ranges of
+    the body say: after `while ($j < 3) { if ($j === 2) { return; } $j++; }` the code is
+    reachable and `$j` is `int<3, max>`.
+
+    After a `for` the integers are what PHPStan has there, the end of the body generalised with
+    the step and the condition failing on it: `$j` above is `int<10, max>`, not the 10 of the
+    last pass. Where the loop may not run at all, the value the counter started with is joined
+    to that. PHPStan joins it as it is, unnarrowed by the condition that failed on it, so that
+    after `for ($y = count($xs) - 1; $y >= 0; $y--)` the counter is `int` to it, though the
+    loop is left only by its condition failing and `php` gives -1 for every list. The checker
+    narrows the first value by the failing condition in one shape alone: a condition that is a
+    single comparison by `<`, `<=`, `>` or `>=`, either way round, of a local variable to
+    which no reference is taken with an integer literal, under a unary minus or not. Such a
+    loop is left only where that comparison fails, and the comparison needs the type of no
+    other expression, so `$y` is `int<min, -1>` after the loop above, and `$y >= 0` there is
+    always false; the same holds of `for ($t = count($xs); $t > 0; $t--)` and of an inner
+    `for ($c = $a; $c > 0; $c--)`. After a `break` the comparison did not fail, and nothing is
+    claimed. Every other `for` is left as PHPStan leaves it, its counter's first value joined
+    as it is: a bound that is a variable, a constant, a property, a call or arithmetic, whose
+    range may be a docblock's or rest on a narrowing a docblock's range made; an identity
+    (`!==`, `!=`); `in_array()`; an assignment in the condition; `&&`, `||` or a comma. Under
+    `@param positive-int $n`, `for ($i = 0; $i < $n; $i++)` leaves `$i` `int<0, max>`, here
+    and to PHPStan, and `$i > 0` after it open, since a PHP caller may pass 0. The shape is
+    narrow on purpose: a bound of any other kind would need a proof that no docblock reaches
+    its range, and none is at hand. The finding after such a loop is true and above PHPStan,
+    and the loop's flow is no proof an extra check can rest on, so it stands in both modes and
+    the parity run's table names its lines.
+  - *New findings a project will meet*, each one PHPStan's too but for those on `PHP_INT_MAX`
+    held in a variable and on the counter of a `for` counting down to a literal, above: a
+    comparison or a test of truthiness of arithmetic on values PHP guarantees,
+    `count($xs) + 1 > 0`, and of a variable stepped from one,
+    `$c = count($xs); $c++; if ($c > 0)`, a nullable one too, after
+    `$k = count($xs) ?: null; $k++;`; a test of a loop's counter that its range decides,
+    `$j < 10` after the `for` above and `$c > 10` after the `while`; a test of a documented
+    range that a comparison narrowed and an operation then moved, `if ($a) …` after
+    `if ($a > 0) { $a++;`; the code after a condition so decided, which is `P2401`; and
+    messages that name the range where they named `int`: a property documented `int<1, 5>`
+    and stepped `does not accept int<2, 6>`. A static property's message names the type it
+    is declared, as an instance property's does, and not the one a step left it. The findings
+    that go away are those of a documented range stepped, added to or multiplied and then
+    returned, passed or written where the range is declared.
+  - *Where the checker still differs.* It types more widely than PHPStan what the rule does not
+    compute: `/` and `**` of a range (`int<1, 5> ** 2` is `int`, and `int<1, 25>` to PHPStan),
+    the shifts, the bitwise operators and `~`; an operand that holds a float or a numeric string
+    beside the integers (of an `int<1, 5> $a`, `$a + ($c ? 1 : 2.5)` is `int|float`, and
+    `2.5|int<2, 6>` to PHPStan); a remainder by a short range that holds 0 (`$i % int<0, 3>` is
+    `int`, and `int<-2, 2>` to PHPStan), by a nullable range, by a float or by a numeric string;
+    a range open below taken from a range (`int<1, 5> - int<min, 0>` is `int`, and `int<1, max>`
+    to PHPStan); and a range with an open end taken from literals the lattice writes as a range
+    (`1|2` less an `int<0, max>` is `int`, and `int<min, 2>` to PHPStan). Operands whose result
+    may pass the integers are computed pair by pair, as before: `int|float` where some results
+    pass (`int<1, 5> + 9223372036854775805`, which PHPStan opens to
+    `int<9223372036854775806, max>`), and the float PHP computes where all do
+    (`int<1, 5> + 9223372036854775807`, an `int` to PHPStan). A remainder, or a `%=`, by 0, a
+    `bool`, `null` or `0|1` is PHPStan's error type and a finding of its own there
+    (`binaryOp.invalid`, `assignOp.invalid`), and an `int` with no finding here. The `@var` tag
+    is not held to a range computed from PHP's own functions, `@var int` over `count($xs) + 1`,
+    where PHPStan reports it (`varTag.nativeType`). The negation of a union of two ranges is
+    `int` here and the union unchanged to PHPStan, which is no negation: passed where a
+    `positive-int` is wanted it is reported here alone, as before. In a loop, a counter that
+    moves at both bounds is `int`, where PHPStan may keep a pass's range: of one that starts at
+    1 or -1 and is stepped up or down by 1 in each of nine passes it has `int<-5, 5>`, which
+    `php` does not bear out. One stepped by more than 1 is the range from its start, `int<0, 9>`
+    in `for ($e = 0; $e < 10; $e += 3)`, where PHPStan keeps the start apart, `0|int<3, 9>`. A
+    `foreach` over a literal array is not unrolled: a counter stepped in it is `int<1, max>`
+    after the loop, and the number of entries to PHPStan. The other way, a counter held below an
+    int by the loop's condition, `while ($i < $n)`, is `int<0, 9223372036854775806>` in the body
+    and `int<0, max>` to PHPStan; and after the `while` that returns at 2 above, PHPStan's type
+    of `$j` is `never`, though it reports nothing there.
+
+    Three differences are PHPStan's claims that PHP does not bear out, which the parity run's
+    list names on their lines (`allowAt`): `$e > 5` and `$e <= 5` of the difference above,
+    always false and always true to PHPStan; `5 - (count($xs) - 3) > 5`, always false to
+    PHPStan, where `php` gives 8 for an empty list; and a test of null after the decrement of
+    a nullable property or static property, impossible to PHPStan. The checker leaves each
+    open. A fourth is the checker's and true: the counter after a `for` counting down to a
+    literal, above.
+
+    Three claims untrue of PHP are still made, as PHPStan makes them (§10, "Arithmetic on an int
+    range"). A test of null after `if ($this->n !== null) { … }`, following the decrement of a
+    `?int` property, is called impossible, where `php` finds the property null. After
+    `$i = 20; while ($i > $n) { $i--; }` under `@param int<5, 10> $n`, `$i <= 10` is always
+    true, here and to PHPStan, which narrows the native type by the docblock's range; `php`
+    gives 12 for `$n = 12`. So is a test of a certain value inside `if ($i >= $n)`.
+
+    And the union gives up a family of true claims that PHPStan makes: a comparison of a
+    difference whose left operand is the platform's least integer, or a literal beside it, held
+    in a variable, a constant or the target of `-=`, less a range with an open end. Of
+    `$min = PHP_INT_MIN;` and `$e = -count($xs)`, `$min - $e < 0`, `=== 0` and `>= 0` are open,
+    and so are `$min - (3 - count($xs)) < 0`, `$min - (count($xs) + 3) < 0` and
+    `$w = PHP_INT_MIN + 1; $w -= -count($xs); $w < 1`, and the same through
+    `const LMIN = -9223372036854775807 - 1;`. Following PHPStan's reading of a difference, the
+    checker made them through the single value that everything up to `PHP_INT_MIN` collapsed to,
+    a type that leaves out what `php` gives in other cases (`PHP_INT_MIN - $d` of a `$d` that is
+    `int<min, 0>` is 0 for `$d = PHP_INT_MIN`); PHPStan makes them through its reading of the
+    constant as `-9223372036854775808|-2147483648`, which leaves the result
+    `int<min, -2147483648>`. Here the result holds PHP's interval, `int<min, 0>` and wider, and
+    `-count($xs)` is `int<min, 0>`, as PHPStan has it, `PHP_INT_MIN` among its values, so none
+    is decided.
+  Measured on a generated table of 3,784 rows, `+`, `-`, `*` and `%` as an expression and as a
+  compound assignment, unary `-` and `+`, `++` and `--`, over every pair of operand kinds, each
+  from a docblock's range and from one PHP guarantees, against the least and greatest int `php`
+  computes: no type the checker prints leaves out an int `php` gives, where 72 did with
+  PHPStan's reading of a difference and 76 of PHPStan's do. The corpus file is
+  `int-range-arithmetic.phn`, plain PHP held to PHPStan as written, both ways; `steps.phn` no
+  longer lists three false findings, and the parity run's table no longer names them. The six
+  dogfood trees report what they did.
 - **An object given to a call with side effects is forgotten** (2026-11-26). An object passed
   to a function or a method that may change it comes back with what the flow knew of it
   forgotten, as PHPStan forgets it. Until then the checker forgot `$this`'s members after a
@@ -2398,6 +2614,9 @@ turned it into a test.
   - a narrowing PHPStan makes by a function's short name, where a namespace has a function of
     its own under it;
   - what a static call forgets of `$this`;
+  - the counter of a `for` counting down to an integer literal, tested after the loop (§9,
+    "Arithmetic on int ranges computes a range that holds every value PHP gives"): PHPStan joins
+    the counter's first value unnarrowed, and the loop's flow is no proof;
   - the rows after `unset($rows[$k]['name'])`;
   - a Traversable class read as the iterable its `@implements` says, where PHPStan reads its
     `getIterator()`;
@@ -2499,11 +2718,11 @@ turned it into a test.
   of the array between the loop and the read (`$row['seen'] = true`), which forgets the
   narrowing.
 - **A write through an entry of a list** (2026-11-28). Where a test of `count()` proves the
-  offset, the list is kept (§9). Two things stay. A loop counter has no range of its own, so
-  `$i = 0; while ($i < count($rows)) { $rows[$i]['n'] = 1; $i++; }`, a `for` from 1 and a
-  `for` over `count($this->rows)` still lose the list, where PHPStan, which gives the
-  counter `int<0, max>`, passes: false findings, open until the lattice computes with int
-  ranges. And at an offset nothing proves, PHPStan reads the
+  offset, the list is kept (§9). Two things stay. A `for` from 1,
+  `for ($i = 1; $i < count($rows); $i++) { $rows[$i]['n'] = 1; }`, still loses the list,
+  where PHPStan passes: a false finding. Since loop counters have ranges (2026-12-04, §9),
+  `$i = 0; while ($i < count($rows)) { … $i++; }` and a `for` over `count($this->rows)`
+  keep it. And at an offset nothing proves, PHPStan reads the
   entry as its value or the array PHP creates there: after `$tasks[$i]['state'] = 'done'`
   it reports the list where it is held to its declared type, an entry that may lack `id`,
   and passes once a second write completes the entry. The checker reports the same code
@@ -2525,15 +2744,45 @@ turned it into a test.
 - **Constant evaluation**: `const A = B::C + 1` — the checker evaluates literal arithmetic over
   int/float/string/bool/null and arrays; anything else types as the declared type. Enough for
   enum backing values and most constant tables.
-- **Arithmetic on an int range** (2026-11-27). The lattice computes with a value it knows and
-  with no range: a literal stepped is the next one, while a range stepped, or added to, is a
-  plain `int`, where PHPStan computes the range (`int<0, 5>` stepped is `int<1, 6>`). The
-  result is too wide, which is wrong in both directions. A value held to a declared range
-  after such a step is reported where PHPStan passes it, a false finding:
-  `$count++; return $count;` under `@param non-negative-int $count` for a `non-negative-int`
-  return is `P2202`. And a test the computed range would decide is passed where PHPStan
-  reports it (§9, "Docblock types are not certain"). A decision of §9 that meets this says
-  so and refers here. Open until the lattice computes with ranges.
+- **Arithmetic on an int range** (2026-11-27). The lattice computed with a value it knew and
+  with no range: a range stepped, or added to, was a plain `int`, too wide in both directions.
+  Since 2026-12-04 `+`, `-`, `*`, `%`, the unary signs, the steps and the compound assignments
+  give the range PHPStan computes, a difference widened to hold every value PHP gives (§9,
+  "Arithmetic on int ranges computes a range that holds every value PHP gives"). What stays
+  open:
+  - the operations still typed with no range, more widely than PHPStan types them: `/`, `**`,
+    the shifts and the bitwise operators on a range; an operand that holds a float or a numeric
+    string beside the integers; a remainder by a short range that holds 0, by a nullable range,
+    by a float or by a numeric string; a range open below taken from a range. A test the range
+    would decide is passed where PHPStan reports it;
+  - a loop's counter that moves at both bounds or is stepped by more than 1, and a `foreach`
+    over a literal array, which PHPStan unrolls: each is wider than PHPStan's;
+  - three claims untrue of PHP that PHPStan makes too: a test of null after
+    `if ($this->n !== null) { … }`, following the decrement of a `?int` property, called
+    impossible where the property is still null; and a comparison after a `while`, or inside
+    an `if`, on a bound a docblock gives: `$i <= 10` after `$i = 20; while ($i > $n) { $i--; }`
+    under `@param int<5, 10> $n` is always true, where `php` gives 12 for `$n = 12`. PHPStan
+    narrows the native type by the docblock's range there. Not to follow it, the checker
+    needs what the `for` rule lacks, a proof that no docblock reaches the bound;
+  - the true claims the widened difference gives up: a comparison of a difference whose left
+    operand is the platform's least integer, or a literal beside it, held in a variable, a
+    constant or the target of `-=`, less a range with an open end (`$min - $e < 0` of
+    `$min = PHP_INT_MIN` and `$e = -count($xs)`). Making them again needs a range that leaves
+    out `PHP_INT_MIN`, which `-count($xs)` never reaches and which neither tool's type of it
+    leaves out;
+  - the `for` loops left as PHPStan leaves them, a bound that is no integer literal: where no
+    docblock reaches the bound, the failing condition would narrow the counter's first value
+    as it does under a literal, but telling those bounds apart needs the same proof, and the
+    claims are given up there.
+- **Whether the checker assumes a 64-bit PHP** (2026-12-04). `PHP_INT_MAX` and `PHP_INT_MIN`
+  written as an operand compute no range, since PHPStan reads each as its 32-bit or its 64-bit
+  value. Held in a variable, a constant or the target of a compound assignment, each is its
+  64-bit value, and arithmetic on it gives a range from that value (§9, "Arithmetic on int
+  ranges computes a range that holds every value PHP gives"): after
+  `$m = PHP_INT_MAX; $d = $m - count($xs) % 4;`, `$d > 2147483647` is reported always true,
+  which PHPStan leaves open. That holds of a 64-bit PHP and not of a 32-bit one: there the
+  checker assumes a 64-bit PHP. Whether it does so everywhere, and says so, or reads the two
+  values as PHPStan does wherever the constant goes, is a question of its own.
 - **`@internal`, `@deprecated`**: parsed and stored; reporting deprecated calls is a warning behind
   `--deprecations` (default on in `check`, off in `build`).
 - **Speed**: parsing all of `vendor/` for a Symfony project is ~5–10k files; the loaders are lazy
