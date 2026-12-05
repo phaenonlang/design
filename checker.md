@@ -606,9 +606,10 @@ turned it into a test.
     stay the checker's reading, and a function's `@return` range stays a docblock's, which
     decides nothing. A first-class callable or a partial application of the function is the
     `Closure` it is. Still more lenient than PHPStan: the map's ranges and refinements that
-    the overlay does not document decide nothing, as before, those of `mb_strlen()`, `ord()`,
-    `time()`, `strpos()` and the like, and `strtoupper()`'s `uppercase-string`. The corpus
-    file is `comparison-of-inferred-range.phn`.
+    the overlay does not document decide nothing, as before, those of `ord()`, `time()`,
+    `strpos()` and the like, and `strtoupper()`'s `uppercase-string`; `mb_strlen()`'s
+    `int<0, max>` is documented since 2026-12-05 ("PHP's own functions keep what their
+    argument's type says", below). The corpus file is `comparison-of-inferred-range.phn`.
   - *A test of truthiness asks for the type PHP guarantees* (2026-11-27; `P2402`), as a
     comparison did. Under `@param int<1, max> $a` over `int $a`, `$a ? 1 : 2` and `if ($a)`
     were "always true", and so was `if ($xs)` under a documented non-empty list or shape;
@@ -2195,8 +2196,11 @@ turned it into a test.
   - *Where the checker differs.* It computes with no range, so a plain int divided by a
     literal or a range is an ordinary union here and benevolent in PHPStan (stricter). The
     other way it is more lenient, and known: where both operands are plain ints to the
-    checker and ranges to PHPStan, as the results of `time()` and `mb_strlen()` are, the
-    division is benevolent here and ordinary there; the way out is the ranges in the overlay.
+    checker and ranges to PHPStan, as two results of `time()` are, the division is benevolent
+    here and ordinary there; the way out is the ranges in the overlay, which `mb_strlen()`
+    has since 2026-12-05 ("PHP's own functions keep what their argument's type says",
+    below): `mb_strlen($a) / mb_strlen($b)` is the ordinary union to both, and
+    `$n / mb_strlen($s)` of an `int $n` the stricter case above.
     A power with an exponent certainly below zero, and an int to a float exponent, stay the
     float PHP computes.
 - **Arithmetic on int ranges computes a range that holds every value PHP gives** (2026-12-04;
@@ -2410,6 +2414,163 @@ turned it into a test.
   `int-range-arithmetic.phn`, plain PHP held to PHPStan as written, both ways; `steps.phn` no
   longer lists three false findings, and the parity run's table no longer names them. The six
   dogfood trees report what they did.
+- **PHP's own functions keep what their argument's type says** (2026-12-05; `P2202`, `P2103`,
+  `P2402`). A call of one of PHP's string, length, count and random functions was typed by its
+  signature, so what its argument's type said was lost at the call: under
+  `@param non-empty-list<string> $names`, `return count($names);` for an `int<1, max>` return
+  was `P2202`, where PHPStan's return type extensions type the call `int<1, max>` and pass the
+  return. The same held of `random_int(1, 6)` returned as an `int<1, 6>`, of `strlen()` of a
+  non-empty string and of `strtolower($s)` returned as a `lowercase-string`. Such a call keeps
+  what its argument's type says, read from the types the call was checked with, under three
+  rules.
+  - *`php` is the oracle over PHPStan.* A rule is PHPStan's extension where `php` bears its
+    claim out, and the narrower one where it does not: a type that leaves out a value PHP gives
+    makes claims PHP does not bear out, whoever else makes them, as for a difference of ranges
+    (above). PHPStan calls non-empty what PHP may give as `''`: `substr($s, -1, $length)` of a
+    non-empty string (`substr('a', -1, 0)`), `str_replace(['a', 'b'], ['x'], $s)`, which
+    replaces with `''` where the replacements run out, `implode(',', $parts)` of a non-empty
+    list (`implode(',', [''])`), `escapeshellcmd("\x80")`,
+    `htmlspecialchars("\x80", ENT_IGNORE | ENT_SUBSTITUTE)` and `preg_replace()` of a non-empty
+    subject and replacement (`preg_replace('/(x?)a/', '$1', 'a')`). It calls numeric what is no
+    number (`trim('1', ' ..~')` is `''`, `str_repeat(' 1', 2)` is `' 1 1'`,
+    `mb_convert_kana('1', 'N')` is `'１'`) and lowercase what is not (`sprintf('%e', '1e400')`
+    is `'INF'`; `md5($s, true)` may hold any byte). Each of these keeps what it kept before the
+    rule, and the `mb_` functions are held the same way (below).
+  - *Never more than PHPStan gives for the same call.* A type narrower than PHPStan's is taken
+    where PHPStan refuses its own, which makes the checker more lenient than PHPStan there, and
+    inferred as the type argument of a `new` or a generic call it is held invariant, which
+    makes it stricter elsewhere: a call typed `non-empty-string` where PHPStan has `string`
+    makes `new Box(…)` of it a `Box<non-empty-string>`, refused where a `Box<string>` is
+    declared and PHPStan passes the `Box<string>` it infers. Where PHPStan prints a
+    call's values one by one, `sprintf('%d', 5)` or `strval($i)` of an `int<1, 3>`, the checker
+    prints them too, so that a type argument inferred of them generalises to the string
+    PHPStan's does. Where PHPStan's claim is untrue, nothing is kept in its place:
+    `mb_substr('Hello World', 0, 1, 'UTF-8')` is `'Hello World'` to PHPStan, which reads the
+    length of a call of three arguments alone, `'H'` to `php`, and `string` here.
+  - *A result is non-empty, or numeric, only where `php` never returns `'0'`*: two bytes at
+    least, a byte other than `'0'` written into it, a range of ints that holds no 0, or where
+    the call was typed non-empty before the rule. The lattice reads a declared
+    `non-falsy-string` as a `non-empty-string` ("`is_callable()` meets a string or an array as
+    PHPStan does", above), so a rule that typed `strtolower($s)` of a non-empty string
+    non-empty would take it where a `non-falsy-string` is declared, which PHPStan refuses and
+    PHP does not bear out: `strtolower('0')` is `'0'`, and falsy. The case functions,
+    `strrev()`, `substr()` from the end, the replacements, the escapes and the decoders, `%s`
+    and `%d` formats, `strval()`, `chr()` and `json_encode()` may each give `'0'`
+    (`substr('10', -1)`, `urldecode('%30')`, `sprintf('%d', 0)`, `chr(48)`, `json_encode(0)`),
+    and keep no non-emptiness of an argument that is no literal until `non-falsy-string` is a
+    type of its own (§10): returned where a `non-empty-string` is declared, `strtolower($s)` of
+    a non-empty string is `P2202` as before, now as a `lowercase-string`. PHPStan's claim of
+    non-emptiness is true there; `'0'` among the values is what the lattice cannot tell apart.
+
+  What each family keeps, in short; the conditions are in `internal/checker/keeps.go`, and the
+  cases, both ways, in the corpus file named at the end:
+
+  | Functions | What the result keeps |
+  |---|---|
+  | `strlen()`, `count()`, `sizeof()` | `int<1, max>` of a non-empty string or array; `count()` of a shape its entries |
+  | `random_int()`, `mt_rand()`, `rand()` | the range between the arguments' bounds; `mt_rand()` and `rand()` of no argument `int<0, max>` |
+  | `array_sum()`; `array_key_first()`, `array_key_last()` | `int<1, max>` of a non-empty array of positive ints, `int<min, 0>` where none is positive; `int<0, max>` of a list |
+  | `strtolower()` | a `lowercase-string` of any string |
+  | `lcfirst()`, the trims, `substr()`, `strrev()`, `str_shuffle()`, `str_repeat()`, `str_pad()`, the replacements, `implode()`, `sprintf()` | a `lowercase-string` where all that goes into the result is one; `str_pad()` and `str_repeat()` a `literal-string` of literals |
+  | `str_repeat()`, `str_pad()`, the replacements | non-empty where the result has two bytes or more, or a byte written in that is no `'0'` |
+  | `sprintf()`, `vsprintf()` of a format known at the call | read as PHP reads it (below); non-empty where it prints text other than `'0'`, or pads to a width of 2 or more; one `%d` or `%u` a `numeric-string` of a range that holds no 0 |
+  | `base64_encode()`, `bin2hex()`, `escapeshellarg()` | non-empty of a non-empty string: two bytes at least |
+  | the escapes and encodings, the case functions, the decoders, `dirname()` | non-empty of a literal from which no `'0'` can come |
+  | `date()` | non-empty of a format of two characters or more |
+  | `chr()`, `json_encode()` | non-empty by an allow-list (below) |
+  | `strval()`, `intval()` | a string's refinements but non-emptiness; an int as `(string)` writes it, where its range holds no 0 |
+  | the `mb_` functions | where the call names UTF-8 alone (below) |
+  | `mb_strlen()`, `uniqid()`, `md5()`, `sha1()`, `hash()` | the overlay declares what PHPStan's function map has: `int<0, max>`; non-empty; a hexadecimal digest a `non-empty-lowercase-string` |
+
+  - *`chr()` and `json_encode()` by an allow-list.* PHPStan calls both non-empty of any argument,
+    and each may give `'0'`: `chr()` takes its argument modulo 256, deprecated outside 0 to 255
+    since PHP 8.5 and wrapped still, so `chr(-208)` and `chr(304)` are `'0'` as `chr(48)` is; and
+    a flag may make a string a number, `json_encode('0', JSON_NUMERIC_CHECK)` being `'0'`. A
+    list of what is known to give no `'0'`, and not of what gives it, leaves a flag or a value
+    nobody ran keeping nothing. `chr()` is non-empty of ranges whose bounds are written, each of
+    fewer than 256 values, none of them 48 modulo 256. `json_encode()` is non-empty, or
+    `false`, of a string, an array, a bool, `null` or an int that is not 0, where its arguments
+    come in order, its flags are 0 or written out, joined by `|`, from those run under `php`
+    (the `JSON_HEX_*` flags, `JSON_FORCE_OBJECT`, `JSON_PRETTY_PRINT`, the `JSON_UNESCAPED_*`
+    flags, `JSON_PRESERVE_ZERO_FRACTION`, the `JSON_INVALID_UTF8_*` flags and
+    `JSON_THROW_ON_ERROR`), and its depth is a positive number written out.
+  - *A printf format is read as PHP reads it*: an argument number and `$`, the flags `-`, `+`,
+    space, `0` and `'` with the padding character after it, a width or `*`, a precision or `*`,
+    an `l`, the conversion. The `x` of `"%'xs"` pads, and `sprintf("%'xs", '')` is `''`, which
+    was read as text around a conversion and so as a non-empty result; `%c` takes no width,
+    and `sprintf('%2c', 48)` is `'0'`. A format of one `%s` and no flag, `'%5s'`, is the
+    value's type, as PHPStan reads it; a format PHP refuses is read as before.
+  - *A literal is folded where PHPStan folds it, byte for byte as PHP does*: `strrev()`,
+    `str_repeat()` to a result of fewer than 100 bytes and `strlen()` of any bytes; the case
+    functions, `ucwords()`, `substr()` of literal bounds and the trims of a literal of valid
+    UTF-8, as PHPStan folds them only then; `sprintf()` of values known one by one, literals
+    and ranges of 129 ints at most, and `strval()` of such a range, printed as `php` prints
+    them. A conversion that gives `'0'`, `strtolower('0')`, is the signature's `string`. A
+    call with a named or a spread argument, and a function passed as a callable, is typed by
+    its signature.
+  - *An `mb_` function keeps something only where the call names UTF-8* (`'UTF-8'` or
+    `'UTF8'`, in any case), and then of a literal: one of ASCII is converted as the function
+    without `mb_` converts it, `mb_substr()` with no length or a `null` one, and `mb_strlen()`
+    counts the characters of a literal of valid UTF-8 and is `int<1, max>` of a non-empty
+    string. Nothing is kept of a call that names no encoding, `null` or another one, nor of a
+    string that is no literal. mbstring's default encoding is whatever the program sets
+    (`mb_internal_encoding()`, `mbstring.internal_encoding`, `default_charset`), and each
+    encoding it lists may be set: `mb_strtolower('+')` is `''` in UTF-7, `mb_strlen('a')` is 0
+    in UCS-4, `mb_strtolower('AB')` is `'AB'` in UTF-16. In UTF-8 a byte that is no UTF-8
+    becomes what `mb_substitute_character()` says, another setting of the program: after
+    `mb_substitute_character('none')`, `mb_strtolower("\x80", 'UTF-8')` is `''`, and after
+    `mb_substitute_character(0x41)` it is `'A'`. A literal of valid UTF-8 holds no such byte.
+    PHPStan reads every such call in UTF-8 with the default substitute.
+  - *A `lowercase-string` is one PHP's `strtolower()` leaves as it is*, which since PHP 8.2
+    changes `A` to `Z` alone: `'Énergie'` is one, as PHPStan reads the type. The lattice tested
+    a literal by Unicode lower case before, and with `strtolower()` giving a `lowercase-string`,
+    `$l === 'Énergie'` would have narrowed `$l` to nothing and passed whatever its branch did.
+  - *What PHP guarantees of the call* is its declared type, the overlay's range where it
+    documents one ("Docblock types are not certain", *What PHP guarantees a call of its own
+    function returns*, above). A refinement kept here is the checker's reading of the call, as
+    a docblock's is, and decides no comparison or test: `strtolower($s) === ''` of a non-empty
+    string and `strlen('abc') === 3` are open, as to PHPStan, which types the call natively by
+    its signature. `mb_strlen()`'s `int<0, max>` is a range of the overlay and decides.
+  - *A string type prints each refinement it has*, joined as PHPStan joins them:
+    `str_pad('x', $n)` is `literal-string&lowercase-string&non-empty-string`, where a message
+    named one of them.
+  - *The arguments are read as the call was checked with them*, not typed again at each call
+    around them, so that a chain of such calls is typed once: 24 nested calls of `implode()`
+    took 71 s and take 0.4 s.
+  - *New findings a project will meet*, each PHPStan's too on the same line, with `P2401` for
+    the code a condition so decided rules out: `mb_strlen($s) < 0`, always false whatever the
+    encoding; a test made certain by an earlier one where the call's type is now a literal or
+    a refinement (after `$v = str_repeat($s, 0); if ($v === '') { … }`, `if (!$v)` is always
+    true); a format read as PHP reads it where text was read in it before, `sprintf("%'xs", $s)`
+    and `sprintf('%ls', $s)` of a `string $s` returned where a `non-empty-string` is declared;
+    a type argument inferred of a kept refinement, `takesStringBox(new Box(strtolower($s)))`
+    of a parameter declared `Box<string>`, which is
+    `expects Box<string>, Box<lowercase-string> given`; and messages that name the refined
+    type, `returns lowercase-string`. One more is the checker's
+    alone, and true: `$n / mb_strlen($s)` of an `int $n` is the ordinary `int|float` now that
+    `mb_strlen()` is a range ("A division and a power are typed as PHPStan types them",
+    above), reported where an `int` is returned, as `$n / strlen($s)` was, where PHPStan has
+    the benevolent union; `php` throws a `TypeError` returning `1 / mb_strlen('ab')` as an int.
+    The findings that go away are the results returned, passed or assigned where the
+    refinement they keep is declared, and, where a `non-falsy-string` is declared, results
+    that are never `'0'`, which PHPStan refuses as a `non-empty-string` and which were refused
+    as a `string`: `str_repeat($s, 2)`, `str_pad($s, 2)`, `base64_encode($s)`, `chr(65)`,
+    `json_encode([$i], JSON_THROW_ON_ERROR)`, `sprintf('%d', $i)` of an int with no 0.
+  - *A true claim given up.* Of `$n = strlen($s); if ($n === 0) { return; } if ($n < 1) { … }`
+    under a documented `non-empty-string`, the second test was reported always false, which is
+    true. With `strlen()` of it an `int<1, max>`, the first test is decided by the docblock
+    alone, and as with any value a docblock refines it narrows nothing of PHP's own type, so
+    the second is decided neither, as by PHPStan. The same holds of `count()` of a documented
+    non-empty list.
+  The corpus file is `php-functions-keep-refinements.phn`, plain PHP held to PHPStan as
+  written, both ways; its four returns of a result PHPStan calls non-empty and PHP may not
+  give, and one of an `mb_` function, are named in the parity run's table with why. On a
+  generated table of 1,557 cases, 213 calls on every kind of argument their parameters take,
+  the types printed as PHPStan prints them went from 665 to 986, and the lines only the
+  checker reports from 902 to 656; every return the rule stops reporting was run under `php`
+  and was a false finding, and no type is narrower than PHPStan's but the six of `max()` it
+  gave before. The six dogfood trees report what they did; of the libraries read as Phaenon
+  trees, nine findings go away, each untrue, and none is added.
 - **An object given to a call with side effects is forgotten** (2026-11-26). An object passed
   to a function or a method that may change it comes back with what the flow knew of it
   forgotten, as PHPStan forgets it. Until then the checker forgot `$this`'s members after a
@@ -2885,6 +3046,46 @@ turned it into a test.
   which PHPStan leaves open. That holds of a 64-bit PHP and not of a 32-bit one: there the
   checker assumes a 64-bit PHP. Whether it does so everywhere, and says so, or reads the two
   values as PHPStan does wherever the constant goes, is a question of its own.
+- **`non-falsy-string` as a type of its own** (2026-12-05). The lattice reads a declared
+  `non-falsy-string` as a `non-empty-string` (§9, "`is_callable()` meets a string or an array
+  as PHPStan does"): a non-empty string from anywhere is taken where one is declared, which
+  PHPStan refuses and PHP bears out only of a string that is never `'0'`. So that the rule on
+  PHP's own functions adds no such case, a call that may give `'0'` keeps no non-emptiness of
+  an argument that is no literal (§9, "PHP's own functions keep what their argument's type
+  says"): `strtolower($s)`, `strrev($s)`, `substr($s, -1)`, the replacements, the escapes and
+  the decoders, `%s` and `%d` formats and `strval()` of a non-empty string, and `chr()` and
+  `json_encode()` of an argument the allow-list does not hold, are no `non-empty-string` here,
+  and are one to PHPStan, which is right of each. Following PHPStan there takes a third level
+  of the string type below `non-empty-string`: subtyping that keeps `'0'` out of it, the
+  truthy branch of a test of a string narrowing to it and the falsy branch keeping `''` and
+  `'0'`, and joins that keep it only where every way in has it. A flag on the string type for
+  "may be `'0'`" was tried and withdrawn: after a test, what a join made of it depended on the
+  order of its predecessors, and it drew false findings. No design is decided.
+- **What PHP's own functions do not keep yet** (2026-12-05, §9, "PHP's own functions keep what
+  their argument's type says"). Each is as before the rule, and wider than PHPStan's type or
+  open where PHPStan decides:
+  - the non-emptiness of the calls that may give `'0'` (above);
+  - a comparison PHPStan's function map decides natively: `strtolower($s) === 'ABC'`,
+    `md5($s) === ''`, `json_encode($x) === ''`, `substr_count($s, 'a') < 0` and
+    `ord($c) > 255` are open, since what PHP guarantees of a call is its declared type and of
+    the overlay's refinements a range alone;
+  - `str_repeat()` and `random_int()` of bounds that throw a `ValueError`, `never` to PHPStan;
+  - `mb_convert_case()` under `MB_CASE_TITLE` in UTF-8 and `mb_convert_kana()` of a literal,
+    which PHPStan folds;
+  - a literal format with values the checker does not print (a float, a string read as a
+    number), `strval()` of a range of more than 129 ints that holds no 0, and `date()` of a
+    literal format of two characters or more, which keep their refinement where PHPStan has
+    the literal, a union of literals or a `non-falsy-string`;
+  - `mb_strlen()` of a literal in an encoding the call does not name, an `int`, where PHPStan
+    counts it in UTF-8;
+  - `str_word_count()`, `count_chars()`, `mb_strwidth()`, `mb_substr_count()`,
+    `substr_count()` and `ord()`, typed by their signatures;
+  - a call with a named or a spread argument, and a function passed as a callable;
+  - one false finding: `sprintf('%d', $i)` and `strval($i)` of a range of 33 to 129 ints are
+    printed one by one, and the lattice widens a union of more than 32 literals to `string`,
+    so the result is refused where a `numeric-string` is declared, which PHPStan passes and
+    where `php` gives a number for each value; a range of up to 32 ints, or of 130 and more,
+    keeps the `numeric-string`.
 - **`@internal`, `@deprecated`**: parsed and stored; reporting deprecated calls is a warning behind
   `--deprecations` (default on in `check`, off in `build`).
 - **Speed**: parsing all of `vendor/` for a Symfony project is ~5–10k files; the loaders are lazy
