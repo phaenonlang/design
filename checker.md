@@ -2857,7 +2857,9 @@ turned it into a test.
     parameter's bound, a refinement kept under a bound of `array-key`, and a meet with a
     literal in an invariant position. Open:
     - an explicit type argument is erased with nothing left for PHPStan (`generics.md`
-      §3.4);
+      §3.4): mended on 2026-12-18 where PHPStan reads a `@var` ("An explicit type argument
+      reaches PHPStan as a `@var`", below), and open in an argument and above the assignment
+      of a property, where it reads none;
     - a call with a named argument is typed by its signature: `new Box(strtolower(string:
       $s))` is a `Box<string>` here and a `Box<lowercase-string>` to PHPStan;
     - a parameter that is a union with a member without a type parameter, `T|int` given an
@@ -2883,7 +2885,8 @@ turned it into a test.
     So a type the checker takes is not always one PHPStan takes, the limit notwithstanding.
   The order of building, each step a change of its own held to the parity run and to the
   real-code trees: the places above are mended, four of them done; the emitter writes an
-  explicit type argument as a `@var` where PHPStan reads one; the kind, the key and the
+  explicit type argument as a `@var` where PHPStan reads one, done on 2026-12-18; the kind,
+  the key and the
   marks, a `feat!` since an explicit type argument that compiles today becomes an error
   where the model refuses it;
   the inference of a type argument from the expected type (`generics.md` §3.4); and then the
@@ -2929,6 +2932,62 @@ turned it into a test.
   the parity run holds it to PHPStan line by line. On the real-code trees two false findings
   go, Symfony Config's `TreeBuilder<T of 'array'|…>`, whose literal is kept under its scalar
   bound where it was widened to `string`.
+
+- **An explicit type argument reaches PHPStan as a `@var`** (2026-12-18; the second step
+  of roadmap D35, phaenon #170). The emitter erased the type argument and left PHPStan to
+  infer it: `$b = new Box<string>(strtolower($s));` compiled to
+  `$b = new Box(strtolower($s));`, PHPStan inferred `Box<lowercase-string>` and refused the
+  value where a `Box<string>` is expected, which the checker had passed. Where the value of
+  an assignment to a plain variable that is a statement of its own, or the operand of a
+  `return`, is a `new` or a call written with explicit type arguments, the emitter writes
+  `/** @var T $v */` (`/** @var T */` above a `return`) with the checker's type of the
+  expression. The checker hands the type over and withdraws it where it reported an error
+  inside the expression, so no tag says a type the checker refused; only errors count, so
+  the output is the same with the extra checks off.
+  - *The tag is written always*, also where PHPStan would infer the type by itself, so the
+    rule rests on no model of PHPStan's inference. Writing it only where the checker's
+    inference without the type arguments differs was built and measured against PHPStan's
+    own `dumpType`: of 108 values 13 came out without the tag they needed (`strtoupper()`,
+    `strval($n)`, `date('Y')`, `random_int(1, 6)`, `range(1, 3)`, `chr()`, `str_split()`,
+    …), each leaving the defect in place; a call nested in another's arguments got none;
+    and the second typing multiplied the time of a check with the depth of the closures it
+    ran in. The model is not good enough to leave a tag out by.
+  - *Default-deny.* No tag where a docblock stands before the statement, directly or above
+    the comment lines over it (the author's own wins); for a `return` under an ignore
+    comment, whose finding the tag would take away; where the call is only a part of the
+    value (an array's entry, a branch of `?:`, `??` or `match`, an argument, a chained
+    call's receiver); for a compound or reference assignment, a list target, a property, an
+    offset, an assignment inside an expression; for a statement that does not start its
+    line; in an arrow function's body and a `match` arm, which have no place for one; for a
+    first-class callable and a partial application; anywhere in a trait's body, where
+    `self` and `parent` are the using class's and the checker types them by the trait; and
+    for a type with no faithful PHPStan spelling: one that names a type parameter,
+    `static`, an anonymous class, a trait or an unknown class, an unresolved conditional
+    type, a generic class one of whose methods declares a type parameter of the class's
+    name again, a literal that holds `*/`.
+  - *Where it stands.* Directly above the statement, below the comment lines over it; above
+    those lines where they hold an ignore comment (`@phpstan-ignore` and its forms,
+    `@phaenon-ignore`), which then still points at the statement. The tag is a free edit
+    with a hold in the line map (`line-map.md`).
+  - *What it costs*, on the tagged variable alone. The tag says what the source says, and
+    PHPStan then knows no more than that. (1) A `@var` makes the type a docblock's, and
+    with `treatPhpDocTypesAsCertain: false` PHPStan reports no test of the variable as
+    always true or always false. The checker keeps its own findings for those tests; two it
+    does not make go with the tag, `isset($b)` of a variable that is never null and a
+    `method_exists()` that is always true, and are gaps of the checker to close (§10).
+    (2) Where PHPStan kept a literal that the type argument widens, `$z = id<int>(0);`, the
+    findings it drew from the literal go (`10 % $z`, an offset that does not exist); the
+    checker reports neither, with or without the type argument. (3) Where PHPStan inferred
+    a narrower type than the one written, it holds the variable to the written one:
+    `explode($c->v, …)` after `$c = new Box<string>('x' . $s);` is refused, the separator
+    being a `string`, where the output passed before. PHPStan refuses the same call for a
+    parameter declared `string`, and the checker reports none of them: a parity gap of the
+    checker's own (§10), which the tag uncovers and does not make.
+    `internal/emit/testdata/certainty/explicit.phn` records (1) line by line, held to
+    PHPStan with the tags and with the tags blanked.
+  - *What it leaves.* An argument and the assignment of a property, where PHPStan reads no
+    `@var`: `takes(new Box<string>(strtolower($s)))` still compiles to what PHPStan
+    refuses, until D35's third step makes it a finding of its own kind.
 
 ## 10. Open questions
 
@@ -3198,6 +3257,13 @@ turned it into a test.
     `$b = new Box(strtolower($s)); takes($b);` stays refused, by the checker and by PHPStan
     alike, since the lattice does not tell a refinement that was written from one that was
     computed.
+  - *What a tag uncovers* (2026-12-18; §9, "An explicit type argument reaches PHPStan as a
+    `@var`"). Two findings PHPStan makes and the checker does not: `isset()` of a variable
+    that is never null, and a `method_exists()` that is always true. And the parameters of
+    PHP's own functions that PHPStan holds to a narrower type than the checker's signatures
+    say: the separator of `explode()` a `non-empty-string`, the length of `str_split()` and
+    `array_chunk()` an `int<1, max>`, the array of `max()` non-empty. Each is
+    true of `php`, which throws there, and is to be reported by the checker.
   - *An argument and a property.* PHPStan reads no `@var` there, so a type argument written or
     chosen in such a place is an analyser finding under the default where the model refuses
     it. The ways to make it none are the two D35 did not take: a statement of the emitter's,

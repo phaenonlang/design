@@ -296,8 +296,11 @@ PHPStan generalises it").
 PHPStan infers the type argument on the output by its own rule, so the output has to say what
 was written or chosen. PHPStan reads a `@var` above an assignment to a variable that is a
 statement of its own, and above a `return`, and the emitter writes one there: for an explicit
-type argument, since `new Box<string>(strtolower($s))` compiles to `new Box(strtolower($s))`
-today, which PHPStan refuses where a `Box<string>` is expected, and for a chosen one. PHPStan
+type argument, since `new Box<string>(strtolower($s))` compiles to `new Box(strtolower($s))`,
+which PHPStan refuses where a `Box<string>` is expected, and for a chosen one. For an explicit
+type argument this is built (2026-12-18): the tag is written always, and where none is written
+is a default-deny list (`checker.md` §9, "An explicit type argument reaches PHPStan as a
+`@var`"). PHPStan
 reads none in an argument, and none above the assignment of a property, where a `@var` names no
 variable or retypes `$this`. There the call is an analyser finding (D35) where the checker's
 model of PHPStan's inference refuses the result: `takes(new Box<string>(strtolower($s)))` is
